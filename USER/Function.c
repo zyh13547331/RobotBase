@@ -77,7 +77,7 @@ void Motor_Control_Update(void) {
     // 3. 输出 PWM 控制电机
     //    位置控制：误差很小（接近目标）时输出 0 让电机停住；
     //    误差较大（需要启动）时用死区补偿保证能克服静摩擦。
-    const int32_t MIN_PWM   = 120;   // 最小启动 PWM（克服静摩擦）
+    const int32_t MIN_PWM   = 150;   // 最小启动 PWM（克服静摩擦）
     const int32_t STOP_PWM  = 30;    // 停止阈值：PID 输出小于此值则停（避免过冲震荡）
 
     // 左轮
