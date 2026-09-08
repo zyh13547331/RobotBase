@@ -21,10 +21,13 @@ float PID_Update(PID_HandleTypeDef *pid, float measured) {
     float error = pid->setpoint - measured;      // 计算误差
     float p_term = pid->Kp * error;              // 比例项
 
-    pid->integral += error * pid->dt;            // 积分累积
-    // 积分限幅 (防止积分饱和)
-    if (pid->integral > 1000.0f) pid->integral = 1000.0f;
-    if (pid->integral < -1000.0f) pid->integral = -1000.0f;
+    // 抗积分饱和：仅在输出未饱和时才累加积分，避免积分无限堆积导致失控
+    if (pid->output < pid->output_max && pid->output > pid->output_min) {
+        pid->integral += error * pid->dt;        // 积分累积
+        // 积分限幅 (防止积分饱和)
+        if (pid->integral > 1000.0f) pid->integral = 1000.0f;
+        if (pid->integral < -1000.0f) pid->integral = -1000.0f;
+    }
     float i_term = pid->Ki * pid->integral;      // 积分项
 
     float d_term = pid->Kd * (error - pid->prev_error) / pid->dt; // 微分项

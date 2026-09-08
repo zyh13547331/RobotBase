@@ -77,16 +77,19 @@ void Timer_System_Init(void);
 #define RIGHT_DIR2_PORT     GPIOB
 #define RIGHT_DIR2_PIN      GPIO_Pin_15
 
-// PID 参数
-// 位置控制：Ki 过大会导致过冲震荡，此处减小
-#define PID_LEFT_KP         0.5f
-#define PID_LEFT_KI         0.005f
+// PID 参数（速度控制）
+// 控制对象：电机转速，单位 counts/s（编码器每秒脉冲数，ENCODER_PPR=400）
+// setpoint = 目标转速 counts/s。例：1 rps = 400 counts/s，5 rps = 2000 counts/s
+// PID 输出为 PWM(0~PWM_TIM_ARR)，输出>0 正转，<0 反转
+// 注意：KP/KI 需按速度量级标定，此处为初值，请实测整定
+#define PID_LEFT_KP         0.15f
+#define PID_LEFT_KI         0.05f
 #define PID_LEFT_KD         0.0f
-#define PID_LEFT_SETPOINT   100.0f
+#define PID_LEFT_SETPOINT   1500.0f   // 目标转速 counts/s（约 3.75 rps）
 
-#define PID_RIGHT_KP        0.5f
-#define PID_RIGHT_KI        0.005f
+#define PID_RIGHT_KP        0.15f
+#define PID_RIGHT_KI        0.05f
 #define PID_RIGHT_KD        0.0f
-#define PID_RIGHT_SETPOINT  100.0f
+#define PID_RIGHT_SETPOINT  1500.0f   // 目标转速 counts/s（约 3.75 rps）
 
 #endif

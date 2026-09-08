@@ -336,7 +336,7 @@
               <MiscControls></MiscControls>
               <Define>STM32F40_41xxx,USE_STDPERIPH_DRIVER</Define>
               <Undefine></Undefine>
-              <IncludePath>..\CORE;..\SYSTEM\delay;..\SYSTEM\sys;..\SYSTEM\usart;..\USER;..\FWLIB\inc;..\SYSTEM\time;..\SYSTEM\wheel</IncludePath>
+              <IncludePath>..\CORE;..\SYSTEM\delay;..\SYSTEM\sys;..\SYSTEM\usart;..\USER;..\FWLIB\inc;..\SYSTEM\time;..\SYSTEM\wheel;..\SYSTEM\ultrasonic;..\SYSTEM\bno085</IncludePath>
             </VariousControls>
           </Cads>
           <Aads>
@@ -624,6 +624,16 @@
               <FileName>timer_config.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\SYSTEM\time\timer_config.c</FilePath>
+            </File>
+            <File>
+              <FileName>ultrasonic.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\SYSTEM\ultrasonic\ultrasonic.c</FilePath>
+            </File>
+            <File>
+              <FileName>bno085.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\SYSTEM\bno085\bno085.c</FilePath>
             </File>
           </Files>
         </Group>
