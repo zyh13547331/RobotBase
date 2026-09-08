@@ -22,6 +22,7 @@ void Init(void)
 
     Ultrasonic_Init(); // 初始化超声波模块（串口 + 中断）
     BNO085_Init();     // 初始化 BNO085 姿态传感器（串口 + 中断）
+    GPS_Init(9600);    // 初始化 GPS（USART6，波特率按模块实际调整）
 
     // 2. 填充电机句柄（参数来自 timer_config.h 的宏）
     motor_left.pwm_tim = PWM_TIM;
@@ -76,9 +77,9 @@ void Init(void)
 static void DriveMotor(Motor_HandleTypeDef *motor, PID_HandleTypeDef *pid,
                        float speed, int8_t *dir_state)
 {
-    const int32_t MIN_PWM = 300;   // 最小启动 PWM（仅静止时用于克服静摩擦）
-    const int32_t DIR_HYST = 120;  // 换向滞回：PID 输出须反向超过此值才切换方向
-    const float SPEED_EPS = 20.0f; // 判定"静止"的速度阈值 (counts/s)
+    const int32_t MIN_PWM  = 100;  // 最小启动 PWM（仅静止时用于克服静摩擦，勿过大）
+    const int32_t DIR_HYST = 25;   // 换向滞回/死区：PID 输出须超过此值才换向或启动
+    const float SPEED_EPS  = 20.0f;// 判定"静止"的速度阈值 (counts/s)
 
     float pwm = PID_Update(pid, speed);
     int32_t out = (int32_t)pwm;
@@ -147,6 +148,29 @@ void Motor_Control_Update(void)
 #endif
 }
 
+/**
+ * @brief  读取三个超声波测距（左/中/右）
+ * @param  left    左测距结果 (mm)
+ * @param  center  中测距结果 (mm)
+ * @param  right   右测距结果 (mm)
+ * @note   返回 0xFFFF 表示无效数据或超时
+ */
+static void ReadUltrasonic(uint16_t *left, uint16_t *center, uint16_t *right)
+{
+    *left   = Ultrasonic_GetDistance(0);
+    *center = Ultrasonic_GetDistance(1);
+    *right  = Ultrasonic_GetDistance(2);
+}
+
+/**
+ * @brief  读取 IMU 姿态角（刷新文件级静态数据 imu）
+ * @retval 1 有新数据；0 无新数据
+ */
+static uint8_t ReadIMU(void)
+{
+    return BNO085_GetData(&imu);
+}
+
 void Funcation(void)
 {
 #if OPEN_LOOP_TEST
@@ -169,24 +193,33 @@ void Funcation(void)
     // ===== PID 闭环模式 =====
     while (1)
     {
-        uint16_t dist_left;
-        uint16_t dist_center;
-        uint16_t dist_right;
-        if (time_ms > 5)
+        uint16_t dist_left = 0;
+        uint16_t dist_center = 0;
+        uint16_t dist_right = 0;
+
+        // 三个数据（IMU/编码器/超声波）合并成一条一起发：
+        // 发送前统一采样，保证都是“更新后的最新值”
+        ReadIMU();
+        ReadUltrasonic(&dist_left, &dist_center, &dist_right);
+
+        // GPS：解析到新定位帧(GGA)时上报一次（模块约 1Hz）
+        if (GPS_Process())
         {
-            dist_left = Ultrasonic_GetDistance(0);
-            dist_center = Ultrasonic_GetDistance(1);
-            dist_right = Ultrasonic_GetDistance(2);
-            if (BNO085_GetData(&imu))
-            {
-                printf("Yaw: %.2f, Pitch: %.2f, Roll: %.2f\r\n", imu.yaw, imu.pitch, imu.roll);
-            }
+            GPS_Data_t *g = GPS_GetData();
+            printf("GPS fix:%d sat:%d lat:%.6f lon:%.6f alt:%.1f\r\n",
+                   g->fix, g->sat_num, g->latitude, g->longitude, g->altitude);
+        }
+
+        if (time_ms >= 1)   // 与 10ms 控制节拍同步：约 100Hz 上报（保证控制及时性）
+        {         
+            printf("Yaw:%.2f P:%.2f R:%.2f | Enc L:%ld R:%ld | US L:%d C:%d R:%d\r\n",
+                   imu.yaw, imu.pitch, imu.roll,
+                   (long)motor_left.encoder_count, (long)motor_right.encoder_count,
+                   dist_left, dist_center, dist_right);
             time_ms = 0;
         }
 
-        printf("L:%ld  R:%ld\r\n", (long)motor_left.encoder_count, (long)motor_right.encoder_count);
-        printf("Left: %d  Center: %d  Right: %d\r\n", dist_left, dist_center, dist_right);
-        delay_ms(500);
+        delay_ms(1);  // 空余休眠防跑满 CPU；上报频率由上方 time_ms 节拍决定
     }
 #endif
 }

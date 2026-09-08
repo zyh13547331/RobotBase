@@ -277,6 +277,20 @@ void TIM6_DAC_IRQHandler(void)
         time_ms++;
     }
 }
+/**
+  * @brief  This function handles USART6 global interrupt request.
+  *         GPS 串口接收中断。
+  * @param  None
+  * @retval None
+  */
+void USART6_IRQHandler(void) {
+    if (USART_GetITStatus(USART6, USART_IT_RXNE) != RESET) {
+        uint8_t ch = USART_ReceiveData(USART6);
+        
+        // 如果收到换行符，表示一行结束，可以处理
+        GPS_ProcessByte(ch);
+    }
+}
 
 /**
   * @}

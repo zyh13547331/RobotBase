@@ -6,7 +6,7 @@
 // ========== 用户需填写的参数 ==========
 
 // ===== 控制模式开关 =====
-// 1: 开环测试模式（上电后电机以固定 PWM 转动，便于验证接线和编码器方向）
+// 1: 开环测试模式（固定 PWM 转动/手动标定）
 // 0: PID 闭环模式（TIM6 中断执行 PID 闭环控制）
 #define OPEN_LOOP_TEST      0
 
@@ -77,19 +77,28 @@ void Timer_System_Init(void);
 #define RIGHT_DIR2_PORT     GPIOB
 #define RIGHT_DIR2_PIN      GPIO_Pin_15
 
-// PID 参数（速度控制）
-// 控制对象：电机转速，单位 counts/s（编码器每秒脉冲数，ENCODER_PPR=400）
-// setpoint = 目标转速 counts/s。例：1 rps = 400 counts/s，5 rps = 2000 counts/s
+// ===== 轮速标定 =====
+// 实测：轮子转 1 圈 = 1456 counts（手转一整圈的计数差，以实测为准）
+// 1456 = 13×4×28：编码器实际约 13 线/电机轴转 × TI12 四倍频 × 减速比 28
+#define WHEEL_COUNTS_PER_REV  1456
+#define WHEEL_DIAMETER_MM     65     // TODO: 轮子外径(mm)，用于换算 mm/s / m/s，请按实际填写
+
+// ===== PID 参数（速度控制）=====
+// 控制反馈与目标统一用 counts/s；轮速换算关系：
+//   rps  = counts/s ÷ WHEEL_COUNTS_PER_REV
+//   mm/s = rps × π × WHEEL_DIAMETER_MM
 // PID 输出为 PWM(0~PWM_TIM_ARR)，输出>0 正转，<0 反转
 // 注意：KP/KI 需按速度量级标定，此处为初值，请实测整定
-#define PID_LEFT_KP         0.15f
-#define PID_LEFT_KI         0.05f
-#define PID_LEFT_KD         0.0f
-#define PID_LEFT_SETPOINT   1500.0f   // 目标转速 counts/s（约 3.75 rps）
+#define PID_LEFT_SPEED_RPS    2.0f                        // 目标轮速（转/秒）→ 2912 counts/s
+#define PID_LEFT_KP           0.30f
+#define PID_LEFT_KI           0.10f
+#define PID_LEFT_KD           0.0f
+#define PID_LEFT_SETPOINT     (PID_LEFT_SPEED_RPS * WHEEL_COUNTS_PER_REV)   // = SPEED_RPS×1456
 
-#define PID_RIGHT_KP        0.15f
-#define PID_RIGHT_KI        0.05f
-#define PID_RIGHT_KD        0.0f
-#define PID_RIGHT_SETPOINT  1500.0f   // 目标转速 counts/s（约 3.75 rps）
+#define PID_RIGHT_SPEED_RPS   2.0f                        // 目标轮速（转/秒）→ 2912 counts/s
+#define PID_RIGHT_KP          0.30f
+#define PID_RIGHT_KI          0.10f
+#define PID_RIGHT_KD          0.0f
+#define PID_RIGHT_SETPOINT    (PID_RIGHT_SPEED_RPS * WHEEL_COUNTS_PER_REV)  // = SPEED_RPS×1456
 
 #endif

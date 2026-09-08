@@ -24,9 +24,10 @@ float PID_Update(PID_HandleTypeDef *pid, float measured) {
     // 抗积分饱和：仅在输出未饱和时才累加积分，避免积分无限堆积导致失控
     if (pid->output < pid->output_max && pid->output > pid->output_min) {
         pid->integral += error * pid->dt;        // 积分累积
-        // 积分限幅 (防止积分饱和)
-        if (pid->integral > 1000.0f) pid->integral = 1000.0f;
-        if (pid->integral < -1000.0f) pid->integral = -1000.0f;
+        // 积分限幅：让积分项最多能补满整个输出量程（防止限幅过小导致追不上目标转速）
+        float i_lim = (pid->Ki > 0.0001f) ? (pid->output_max / pid->Ki) : pid->output_max;
+        if (pid->integral >  i_lim) pid->integral =  i_lim;
+        if (pid->integral < -i_lim) pid->integral = -i_lim;
     }
     float i_term = pid->Ki * pid->integral;      // 积分项
 

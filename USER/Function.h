@@ -8,6 +8,7 @@
 #include "ultrasonic.h"   // 超声波串口模块
 #include "bno085.h"       // BNO085 姿态传感器模块
 #include "delay.h"
+#include "gps.h"
 
 // ========== 对外暴露的变量 ==========
 extern Motor_HandleTypeDef motor_left, motor_right;
