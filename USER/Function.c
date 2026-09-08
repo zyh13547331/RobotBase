@@ -197,25 +197,28 @@ void Funcation(void)
         uint16_t dist_center = 0;
         uint16_t dist_right = 0;
 
-        // 三个数据（IMU/编码器/超声波）合并成一条一起发：
-        // 发送前统一采样，保证都是“更新后的最新值”
+        // 统一采样最新值（IMU/超声波），保证打印的是一致快照
         ReadIMU();
         ReadUltrasonic(&dist_left, &dist_center, &dist_right);
 
-        // GPS：解析到新定位帧(GGA)时上报一次（模块约 1Hz）
+        // GPS：解析到新定位帧(GGA)时上报（模块约 1Hz）
         if (GPS_Process())
         {
             GPS_Data_t *g = GPS_GetData();
-            printf("GPS fix:%d sat:%d lat:%.6f lon:%.6f alt:%.1f\r\n",
+            printf("GPS   fix:%d sat:%d  lat:%.6f  lon:%.6f  alt:%.1fm\r\n",
                    g->fix, g->sat_num, g->latitude, g->longitude, g->altitude);
         }
 
-        if (time_ms >= 1)   // 与 10ms 控制节拍同步：约 100Hz 上报（保证控制及时性）
-        {         
-            printf("Yaw:%.2f P:%.2f R:%.2f | Enc L:%ld R:%ld | US L:%d C:%d R:%d\r\n",
-                   imu.yaw, imu.pitch, imu.roll,
-                   (long)motor_left.encoder_count, (long)motor_right.encoder_count,
+        // 状态上报：约每 500ms 一组（time_ms 每 10ms +1，>=50 => 500ms），分行显示更清晰
+        if (time_ms >= 50)
+        {
+            printf("IMU   Yaw:%.2f   Pitch:%.2f   Roll:%.2f\r\n",
+                   imu.yaw, imu.pitch, imu.roll);
+            printf("ENC   L:%ld   R:%ld\r\n",
+                   (long)motor_left.encoder_count, (long)motor_right.encoder_count);
+            printf("US    Left:%dmm  Center:%dmm  Right:%dmm\r\n",
                    dist_left, dist_center, dist_right);
+            printf("--------------------------------------\r\n");
             time_ms = 0;
         }
 

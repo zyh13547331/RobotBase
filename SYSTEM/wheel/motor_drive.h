@@ -18,9 +18,10 @@ typedef struct {
     // 编码器定时器 (编码器模式)
     TIM_TypeDef* encoder_tim;
 
-    // 编码器计数值 (由中断/定时器更新)
+    // 编码器计数（由中断/定时器更新；32 位累计值，已处理 16 位定时器回绕）
     volatile int32_t encoder_count;
     int32_t last_encoder_count;
+    uint16_t last_raw;          // 上一次读到的原始计数器值（用于差分回绕处理）
 
     // 计算出的速度
     float speed_rps;    // 转/秒

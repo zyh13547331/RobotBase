@@ -19,6 +19,7 @@ void Motor_Init(Motor_HandleTypeDef* motor) {
 
     motor->encoder_count = 0;
     motor->last_encoder_count = 0;
+    motor->last_raw = 0;
     motor->speed_rps = 0.0f;
     motor->speed_rpm = 0.0f;
     TIM_SetCounter(motor->encoder_tim, 0);
@@ -51,7 +52,12 @@ void Motor_SetDirection(Motor_HandleTypeDef* motor, int8_t dir) {
 }
 
 void Motor_UpdateEncoder(Motor_HandleTypeDef* motor) {
-    motor->encoder_count = (int32_t)TIM_GetCounter(motor->encoder_tim);
+    // 用带符号 16 位差值解开计数回绕（单次采样间隔内增量远小于 32768）
+    // 适用于 16 位(TIM3)与 32 位(TIM2)编码器定时器，累计为 32 位不溢出
+    uint16_t raw = (uint16_t)TIM_GetCounter(motor->encoder_tim);
+    int16_t  delta = (int16_t)(raw - motor->last_raw);
+    motor->last_raw = raw;
+    motor->encoder_count += delta;   // 32 位累计，方向向后为负
 }
 
 void Motor_ComputeSpeed(Motor_HandleTypeDef* motor, float dt_sec) {
