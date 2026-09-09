@@ -20,13 +20,13 @@ void Init(void)
     Timer_Encoder_Init(ENC_RIGHT_TIM, ENC_RIGHT_PORT, ENC_RIGHT_PIN_CH1, ENC_RIGHT_PIN_CH2, ENC_RIGHT_AF);
     Timer_System_Init();
 
-    Ultrasonic_Init(); // 初始化超声波模块（串口 + 中断）
+    Ultrasonic_Init(); // 初始化 HC-SR04（TIM4 输入捕获测距）
     BNO085_Init();     // 初始化 BNO085 姿态传感器（串口 + 中断）
     GPS_Init(9600);    // 初始化 GPS（USART6，波特率按模块实际调整）
 
     // 2. 填充电机句柄（参数来自 timer_config.h 的宏）
     motor_left.pwm_tim = PWM_TIM;
-    motor_left.pwm_channel = TIM_Channel_1;
+    motor_left.pwm_channel = PWM_LEFT_CHANNEL; // TIM1_CH1 (PA8)
     motor_left.pwm_period = PWM_TIM_ARR;
     motor_left.dir1_port = LEFT_DIR1_PORT;
     motor_left.dir1_pin = LEFT_DIR1_PIN;
@@ -35,8 +35,8 @@ void Init(void)
     motor_left.encoder_tim = ENC_LEFT_TIM;
     Motor_Init(&motor_left);
 
-    motor_right.pwm_tim = PWM_RIGHT_TIM; // 右轮独立 PWM 定时器 TIM4
-    motor_right.pwm_channel = TIM_Channel_1;
+    motor_right.pwm_tim = PWM_RIGHT_TIM; // 右轮 PWM 与左轮同用 TIM1（已整合）
+    motor_right.pwm_channel = PWM_RIGHT_CHANNEL; // TIM1_CH2 (PE11)
     motor_right.pwm_period = PWM_TIM_ARR;
     motor_right.dir1_port = RIGHT_DIR1_PORT;
     motor_right.dir1_pin = RIGHT_DIR1_PIN;
@@ -150,10 +150,10 @@ void Motor_Control_Update(void)
 
 /**
  * @brief  读取三个超声波测距（左/中/右）
- * @param  left    左测距结果 (mm)
- * @param  center  中测距结果 (mm)
- * @param  right   右测距结果 (mm)
- * @note   返回 0xFFFF 表示无效数据或超时
+ * @param  left    左测距结果 (cm)
+ * @param  center  中测距结果 (cm)
+ * @param  right   右测距结果 (cm)
+ * @note   返回 0xFFFF 表示无效/超量程/无回波
  */
 static void ReadUltrasonic(uint16_t *left, uint16_t *center, uint16_t *right)
 {
@@ -198,6 +198,7 @@ void Funcation(void)
         uint16_t dist_right = 0;
 
         // 统一采样最新值（IMU/超声波），保证打印的是一致快照
+        Ultrasonic_Update();   // HC-SR04 轮询调度（触发/中值滤波/超时）
         ReadIMU();
         ReadUltrasonic(&dist_left, &dist_center, &dist_right);
 
@@ -216,7 +217,7 @@ void Funcation(void)
                    imu.yaw, imu.pitch, imu.roll);
             printf("ENC   L:%ld   R:%ld\r\n",
                    (long)motor_left.encoder_count, (long)motor_right.encoder_count);
-            printf("US    Left:%dmm  Center:%dmm  Right:%dmm\r\n",
+            printf("US    Left:%dcm  Center:%dcm  Right:%dcm\r\n",
                    dist_left, dist_center, dist_right);
             printf("--------------------------------------\r\n");
             time_ms = 0;

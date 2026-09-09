@@ -11,9 +11,10 @@ static uint16_t GPIO_GetPinSource(uint16_t GPIO_Pin) {
 }
 
 void Timer_PWM_Init(void) {
-    // ========== 左轮 PWM: TIM1_CH1 -> PA8 ==========
-    RCC_APB2PeriphClockCmd(RCC_APB2Periph_TIM1, ENABLE);
-    RCC_AHB1PeriphClockCmd(RCC_AHB1Periph_GPIOA, ENABLE);
+    // ========== 左右轮 PWM 整合到同一个 TIM1 ==========
+    // 左轮: TIM1_CH1 -> PA8 ；右轮: TIM1_CH2 -> PE11（接线需将原 PD12 改接 PE11）
+    PWM_TIM_CLK_EN();
+    RCC_AHB1PeriphClockCmd(RCC_AHB1Periph_GPIOA | RCC_AHB1Periph_GPIOE, ENABLE);
 
     GPIO_InitTypeDef GPIO_InitStruct;
     GPIO_InitStruct.GPIO_Mode = GPIO_Mode_AF;
@@ -21,10 +22,17 @@ void Timer_PWM_Init(void) {
     GPIO_InitStruct.GPIO_OType = GPIO_OType_PP;
     GPIO_InitStruct.GPIO_PuPd = GPIO_PuPd_NOPULL;
 
+    // 左轮引脚 PA8 (TIM1_CH1)
     GPIO_InitStruct.GPIO_Pin = PWM_LEFT_CH1_PIN;
     GPIO_PinAFConfig(PWM_LEFT_PORT, PWM_LEFT_CH1_SRC, GPIO_AF_TIM1);
     GPIO_Init(PWM_LEFT_PORT, &GPIO_InitStruct);
 
+    // 右轮引脚 PE11 (TIM1_CH2)
+    GPIO_InitStruct.GPIO_Pin = PWM_RIGHT_CH2_PIN;
+    GPIO_PinAFConfig(PWM_RIGHT_CH2_PORT, PWM_RIGHT_CH2_SRC, GPIO_AF_TIM1);
+    GPIO_Init(PWM_RIGHT_CH2_PORT, &GPIO_InitStruct);
+
+    // 统一的时基（左右轮同频同源）
     TIM_TimeBaseInitTypeDef TIM_BaseStruct;
     TIM_BaseStruct.TIM_Period = PWM_TIM_ARR;
     TIM_BaseStruct.TIM_Prescaler = PWM_TIM_PSC;
@@ -45,26 +53,16 @@ void Timer_PWM_Init(void) {
     TIM_OCStruct.TIM_OCIdleState = TIM_OCIdleState_Reset;      // 空闲输出低
     TIM_OCStruct.TIM_OCNIdleState = TIM_OCNIdleState_Reset;
 
+    // CH1(左轮)
     TIM_OC1Init(PWM_TIM, &TIM_OCStruct);
     TIM_OC1PreloadConfig(PWM_TIM, TIM_OCPreload_Enable);
+    // CH2(右轮)
+    TIM_OC2Init(PWM_TIM, &TIM_OCStruct);
+    TIM_OC2PreloadConfig(PWM_TIM, TIM_OCPreload_Enable);
+
     TIM_ARRPreloadConfig(PWM_TIM, ENABLE);
     TIM_CtrlPWMOutputs(PWM_TIM, ENABLE);   // 高级定时器主输出使能
     TIM_Cmd(PWM_TIM, ENABLE);
-
-    // ========== 右轮 PWM: TIM4_CH1 -> PD12 ==========
-    PWM_RIGHT_TIM_CLK();
-    RCC_AHB1PeriphClockCmd(RCC_AHB1Periph_GPIOD, ENABLE);
-
-    GPIO_InitStruct.GPIO_Pin = PWM_RIGHT_PIN;
-    GPIO_PinAFConfig(PWM_RIGHT_PORT, PWM_RIGHT_SRC, GPIO_AF_TIM4);
-    GPIO_Init(PWM_RIGHT_PORT, &GPIO_InitStruct);
-
-    TIM_TimeBaseInit(PWM_RIGHT_TIM, &TIM_BaseStruct);
-
-    TIM_OC1Init(PWM_RIGHT_TIM, &TIM_OCStruct);
-    TIM_OC1PreloadConfig(PWM_RIGHT_TIM, TIM_OCPreload_Enable);
-    TIM_ARRPreloadConfig(PWM_RIGHT_TIM, ENABLE);
-    TIM_Cmd(PWM_RIGHT_TIM, ENABLE);   // TIM4 为通用定时器，无需 CtrlPWMOutputs
 }
 
 void Timer_Encoder_Init(TIM_TypeDef* TIMx, GPIO_TypeDef* GPIOx, uint16_t pin_ch1, uint16_t pin_ch2, uint8_t AF) {

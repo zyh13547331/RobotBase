@@ -5,7 +5,7 @@
 #include "timer_config.h"
 #include "motor_drive.h"
 #include "pid_controller.h"
-#include "ultrasonic.h"   // 超声波串口模块
+#include "ultrasonic.h"   // 超声波 HC-SR04 模块（TIM4 捕获）
 #include "bno085.h"       // BNO085 姿态传感器模块
 #include "delay.h"
 #include "gps.h"

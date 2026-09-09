@@ -1,140 +1,239 @@
 #include "ultrasonic.h"
+#include "delay.h"
 #include <string.h>
 
-// 内部结构体：每个模块的状态
+// ============================================================
+// HC-SR04 驱动（TIM4 输入捕获测 Echo 脉宽）
+//   三路共用 TIM4，1MHz 计数；主循环由 Ultrasonic_Update 轮询调度。
+//   每路每轮连测 US_SAMPLES_PER_SHOT 次，中值滤波后输出(cm)。
+//   超时/超量程/毛刺样本统一记为 0xFFFF，整轮中值若为 0xFFFF 则判无效。
+// ============================================================
+
+// ====== 内部状态 ======
 typedef struct {
-    USART_TypeDef* usart;       // 串口号
-    uint8_t rx_buffer[8];       // 接收缓存
-    uint8_t rx_index;           // 当前接收位置
-    uint16_t distance_mm;       // 最新有效距离
-    uint8_t data_ready;         // 1=已收到有效数据
-} Ultrasonic_Handle_t;
+    uint8_t  state;              // 0=空闲 1=测量中
+    volatile uint16_t rising_us;    // 上升沿计数值
+    volatile uint16_t pulse_us;     // ISR 测得的 Echo 脉宽(us)
+    volatile uint8_t  pulse_ready;  // 1=本次已捕获完整脉宽
+    uint16_t trig_us;               // 触发时刻计数值
+    uint16_t samples[US_SAMPLES_PER_SHOT]; // 每轮样本；0xFFFF=超量程/无效
+    uint8_t  sample_count;
+    uint16_t distance_cm;           // 最新滤波输出
+    uint8_t  data_valid;
+} US_Handle_t;
 
-static Ultrasonic_Handle_t us_handles[3];
-static uint8_t us_initialized = 0;
+static US_Handle_t us_handles[US_COUNT];
+static uint8_t current_index = 0;
+static uint8_t initialized = 0;
 
-// 内部函数：串口初始化（通用）
-static void USART_Ultrasonic_Init(USART_TypeDef* USARTx, uint32_t baudrate, uint8_t irqn) {
-    // 使能串口时钟（所有都在 APB1 总线上）
-    if (USARTx == USART2) {
-        RCC_APB1PeriphClockCmd(RCC_APB1Periph_USART2, ENABLE);
-        RCC_AHB1PeriphClockCmd(RCC_AHB1Periph_GPIOA, ENABLE);
-        GPIO_PinAFConfig(GPIOA, GPIO_PinSource3, GPIO_AF_USART2); // PA3 作为 RX
-    } else if (USARTx == USART3) {
-        RCC_APB1PeriphClockCmd(RCC_APB1Periph_USART3, ENABLE);
-        RCC_AHB1PeriphClockCmd(RCC_AHB1Periph_GPIOB, ENABLE);
-        GPIO_PinAFConfig(GPIOB, GPIO_PinSource11, GPIO_AF_USART3); // PB11 作为 RX
-    } else if (USARTx == UART4) {
-        RCC_APB1PeriphClockCmd(RCC_APB1Periph_UART4, ENABLE);
-        RCC_AHB1PeriphClockCmd(RCC_AHB1Periph_GPIOC, ENABLE);
-        GPIO_PinAFConfig(GPIOC, GPIO_PinSource11, GPIO_AF_UART4);  // PC11 作为 RX
-    }
+// ====== 每路硬件映射（0=左 1=中 2=右） ======
+static const GPIO_TypeDef* trig_port[US_COUNT] = { TRIG_LEFT_PORT, TRIG_CENTER_PORT, TRIG_RIGHT_PORT };
+static const uint16_t      trig_pin [US_COUNT] = { TRIG_LEFT_PIN, TRIG_CENTER_PIN, TRIG_RIGHT_PIN };
+static const GPIO_TypeDef* echo_port[US_COUNT] = { ECHO_LEFT_PORT, ECHO_CENTER_PORT, ECHO_RIGHT_PORT };
+static const uint16_t      echo_pin [US_COUNT] = { ECHO_LEFT_PIN, ECHO_CENTER_PIN, ECHO_RIGHT_PIN };
+static const uint16_t      echo_ch  [US_COUNT] = { ECHO_LEFT_CHANNEL, ECHO_CENTER_CHANNEL, ECHO_RIGHT_CHANNEL };
+static const uint16_t      echo_it  [US_COUNT] = { TIM_IT_CC1, TIM_IT_CC2, TIM_IT_CC3 };
 
-    // 配置 RX 引脚为复用推挽输入（上拉）
+// ====== GPIO 初始化 ======
+static void US_GPIO_Init(void) {
     GPIO_InitTypeDef GPIO_InitStruct;
-    GPIO_InitStruct.GPIO_Pin = (USARTx == USART2) ? GPIO_Pin_3 :
-                               (USARTx == USART3) ? GPIO_Pin_11 : GPIO_Pin_11;
+
+    RCC_AHB1PeriphClockCmd(RCC_AHB1Periph_GPIOD, ENABLE);
+
+    // --- Trig(PD9/10/11): 推挽输出，默认低 ---
+    GPIO_InitStruct.GPIO_Mode = GPIO_Mode_OUT;
+    GPIO_InitStruct.GPIO_Speed = GPIO_Speed_50MHz;
+    GPIO_InitStruct.GPIO_OType = GPIO_OType_PP;
+    GPIO_InitStruct.GPIO_PuPd = GPIO_PuPd_NOPULL;
+    GPIO_InitStruct.GPIO_Pin = TRIG_LEFT_PIN | TRIG_CENTER_PIN | TRIG_RIGHT_PIN;
+    GPIO_Init(GPIOD, &GPIO_InitStruct);
+    GPIO_ResetBits(GPIOD, TRIG_LEFT_PIN | TRIG_CENTER_PIN | TRIG_RIGHT_PIN);
+
+    // --- Echo(PD12/13/14): 复用功能 TIM4 输入捕获 ---
     GPIO_InitStruct.GPIO_Mode = GPIO_Mode_AF;
     GPIO_InitStruct.GPIO_Speed = GPIO_Speed_50MHz;
     GPIO_InitStruct.GPIO_OType = GPIO_OType_PP;
-    GPIO_InitStruct.GPIO_PuPd = GPIO_PuPd_UP;
-    GPIO_Init((USARTx == USART2) ? GPIOA : (USARTx == USART3) ? GPIOB : GPIOC, &GPIO_InitStruct);
+    GPIO_InitStruct.GPIO_PuPd = GPIO_PuPd_NOPULL;
 
-    // 配置 USART 参数
-    USART_InitTypeDef USART_InitStruct;
-    USART_InitStruct.USART_BaudRate = baudrate;
-    USART_InitStruct.USART_WordLength = USART_WordLength_8b;
-    USART_InitStruct.USART_StopBits = USART_StopBits_1;
-    USART_InitStruct.USART_Parity = USART_Parity_No;
-    USART_InitStruct.USART_HardwareFlowControl = USART_HardwareFlowControl_None;
-    USART_InitStruct.USART_Mode = USART_Mode_Rx;  // 仅接收
-    USART_Init(USARTx, &USART_InitStruct);
+    GPIO_InitStruct.GPIO_Pin = ECHO_LEFT_PIN;
+    GPIO_PinAFConfig(ECHO_LEFT_PORT, GPIO_PinSource12, GPIO_AF_TIM4);
+    GPIO_Init(ECHO_LEFT_PORT, &GPIO_InitStruct);
 
-    // 使能接收中断
-    USART_ITConfig(USARTx, USART_IT_RXNE, ENABLE);
+    GPIO_InitStruct.GPIO_Pin = ECHO_CENTER_PIN;
+    GPIO_PinAFConfig(ECHO_CENTER_PORT, GPIO_PinSource13, GPIO_AF_TIM4);
+    GPIO_Init(ECHO_CENTER_PORT, &GPIO_InitStruct);
 
-    // 配置 NVIC
+    GPIO_InitStruct.GPIO_Pin = ECHO_RIGHT_PIN;
+    GPIO_PinAFConfig(ECHO_RIGHT_PORT, GPIO_PinSource14, GPIO_AF_TIM4);
+    GPIO_Init(ECHO_RIGHT_PORT, &GPIO_InitStruct);
+}
+
+// ====== 捕获通道工具 ======
+static void US_SetPolarity(uint8_t idx, uint16_t polarity) {
+    TIM_ICInitTypeDef ic;
+    ic.TIM_Channel = echo_ch[idx];
+    ic.TIM_ICPolarity = polarity;
+    ic.TIM_ICSelection = TIM_ICSelection_DirectTI;
+    ic.TIM_ICPrescaler = TIM_ICPSC_DIV1;
+    ic.TIM_ICFilter = 8;                 // 输入滤波，抗毛刺
+    TIM_ICInit(US_TIM, &ic);
+}
+
+static uint32_t US_GetCapture(uint8_t idx) {
+    switch (echo_ch[idx]) {
+        case TIM_Channel_1: return TIM_GetCapture1(US_TIM);
+        case TIM_Channel_2: return TIM_GetCapture2(US_TIM);
+        case TIM_Channel_3: return TIM_GetCapture3(US_TIM);
+        default:            return TIM_GetCapture4(US_TIM);
+    }
+}
+
+// ====== 定时器初始化（TIM4, 1MHz, 16 位） ======
+static void US_TIM_Init(void) {
+    US_TIM_CLK_EN();
+
+    TIM_TimeBaseInitTypeDef TIM_BaseStruct;
+    TIM_BaseStruct.TIM_Period = 0xFFFF;          // 16 位
+    TIM_BaseStruct.TIM_Prescaler = 84 - 1;       // 84MHz / 84 = 1MHz (1us/tick)
+    TIM_BaseStruct.TIM_ClockDivision = TIM_CKD_DIV1;
+    TIM_BaseStruct.TIM_CounterMode = TIM_CounterMode_Up;
+    TIM_TimeBaseInit(US_TIM, &TIM_BaseStruct);
+
+    // 三个 Echo 通道：上升沿捕获
+    US_SetPolarity(US_LEFT, TIM_ICPolarity_Rising);
+    US_SetPolarity(US_CENTER, TIM_ICPolarity_Rising);
+    US_SetPolarity(US_RIGHT, TIM_ICPolarity_Rising);
+
+    // 使能三个通道捕获中断
+    TIM_ITConfig(US_TIM, TIM_IT_CC1 | TIM_IT_CC2 | TIM_IT_CC3, ENABLE);
+
     NVIC_InitTypeDef NVIC_InitStruct;
-    NVIC_InitStruct.NVIC_IRQChannel = irqn;
-    NVIC_InitStruct.NVIC_IRQChannelPreemptionPriority = 2;
+    NVIC_InitStruct.NVIC_IRQChannel = US_TIM_IRQn;
+    NVIC_InitStruct.NVIC_IRQChannelPreemptionPriority = 1;
     NVIC_InitStruct.NVIC_IRQChannelSubPriority = 1;
     NVIC_InitStruct.NVIC_IRQChannelCmd = ENABLE;
     NVIC_Init(&NVIC_InitStruct);
 
-    // 使能串口
-    USART_Cmd(USARTx, ENABLE);
+    TIM_Cmd(US_TIM, ENABLE);
 }
 
-// 解析数据包（IOE-SR05 串口输出格式：0xFF 距离高 距离低 ...，共 4 字节）
-// 实际帧示例：FF 00 33 32  →  距离 = 0x0033 = 51mm
-// 返回距离值（mm），若格式错误返回0xFFFF
-static uint16_t Parse_SR05_Packet(uint8_t* buffer) {
-    // 帧头必须是 0xFF
-    if (buffer[0] != 0xFF) return 0xFFFF;
-    // 距离 = (buffer[1] << 8) | buffer[2]，单位 mm
-    uint16_t dist = (uint16_t)((buffer[1] << 8) | buffer[2]);
-    return dist;
+// ====== 触发指定超声波 ======
+static void Ultrasonic_Trigger(uint8_t index) {
+    if (index >= US_COUNT) return;
+    US_Handle_t* h = &us_handles[index];
+
+    // 确保从上升沿捕获开始（清掉可能残留的下降沿配置）
+    US_SetPolarity(index, TIM_ICPolarity_Rising);
+    h->pulse_ready = 0;
+    h->state = 1;                          // 进入测量中
+
+    // 10us 触发脉冲
+    GPIO_ResetBits(trig_port[index], trig_pin[index]);
+    delay_us(5);
+    GPIO_SetBits(trig_port[index], trig_pin[index]);
+    delay_us(12);                          // 10~15us 均可
+    GPIO_ResetBits(trig_port[index], trig_pin[index]);
+
+    h->trig_us = (uint16_t)TIM_GetCounter(US_TIM);  // 记录触发时刻(us)
 }
 
-// 外部接口实现
-
+// ====== 公共接口 ======
 void Ultrasonic_Init(void) {
-    if (us_initialized) return;
+    uint8_t i;
+    if (initialized) return;
 
-    // 重置句柄
-    for (int i = 0; i < 3; i++) {
-        memset(&us_handles[i], 0, sizeof(Ultrasonic_Handle_t));
-        us_handles[i].distance_mm = 0xFFFF;
+    for (i = 0; i < US_COUNT; i++) {
+        memset(&us_handles[i], 0, sizeof(US_Handle_t));
     }
+    current_index = 0;
 
-    // 初始化三个串口
-    USART_Ultrasonic_Init(ULTRASONIC_LEFT_USART, 9600, USART2_IRQn);
-    USART_Ultrasonic_Init(ULTRASONIC_CENTER_USART, 9600, USART3_IRQn);
-    USART_Ultrasonic_Init(ULTRASONIC_RIGHT_USART, 9600, UART4_IRQn);
-
-    us_initialized = 1;
+    US_GPIO_Init();
+    US_TIM_Init();
+    initialized = 1;
 }
 
-uint16_t Ultrasonic_GetDistance(uint8_t index) {
-    if (index > 2 || !us_initialized) return 0xFFFF;
-    return us_handles[index].distance_mm;
-}
+// ====== 主循环调度（约每 1ms 调用一次） ======
+// 一次只测一路，连测 US_SAMPLES_PER_SHOT 次后取中值滤波并切到下一路。
+void Ultrasonic_Update(void) {
+    US_Handle_t* h;
+    uint16_t now;
 
-void Ultrasonic_ProcessByte(uint8_t index, uint8_t byte)
-{
-    if (index > 2 || !us_initialized)
-    {
+    if (!initialized) return;
+
+    h = &us_handles[current_index];
+    now = (uint16_t)TIM_GetCounter(US_TIM);
+
+    if (h->state == 0) {
+        // 保持同路相邻触发最小间隔，防上一次回波余振干扰
+        if ((uint16_t)(now - h->trig_us) < US_TRIG_GAP_US) return;
+        // 空闲：发起一次触发
+        Ultrasonic_Trigger(current_index);
         return;
     }
 
-    Ultrasonic_Handle_t* h = &us_handles[index];
-
-    // 简单缓存，当收到0xFF时开始新帧，否则继续
-    if (byte == 0xFF)
-    {
-        h->rx_index = 0;
+    // 测量中：检查是否已完成或超时
+    if (h->pulse_ready) {
+        uint16_t p = h->pulse_us;
+        // 有效脉宽 116~23200us（约 2~400cm）；毛刺/超量程记为无效样本
+        if (p >= US_MIN_PULSE_US && p <= (US_MAX_DISTANCE_CM * 58u)) {
+            h->samples[h->sample_count] = p / 58u;   // us -> cm
+        } else {
+            h->samples[h->sample_count] = 0xFFFF;    // 无效样本
+        }
+        h->pulse_ready = 0;
+        h->state = 0;
+        h->sample_count++;
+    } else if ((uint16_t)(now - h->trig_us) >= US_TIMEOUT_US) {
+        // 超时：无回波，或回波未在时限内结束
+        h->samples[h->sample_count] = 0xFFFF;
+        h->state = 0;
+        h->sample_count++;
+    } else {
+        return;   // 继续等待捕获
     }
 
-    if (h->rx_index < 4)
-    {
-        h->rx_buffer[h->rx_index++] = byte;
-
-        // 如果收到4个字节，尝试解析
-        if (h->rx_index == 4)
-        {
-            uint16_t dist = Parse_SR05_Packet(h->rx_buffer);
-            if (dist != 0xFFFF)
-            {
-                h->distance_mm = dist;
-                h->data_ready = 1;
-            }
-            h->rx_index = 0; // 重置，准备下一帧
-        }
+    // 一轮样本集齐：排序取中值输出
+    if (h->sample_count >= US_SAMPLES_PER_SHOT) {
+        uint16_t a = h->samples[0], b = h->samples[1], c = h->samples[2];
+        uint16_t t;
+        if (a > b) { t = a; a = b; b = t; }
+        if (b > c) { t = b; b = c; c = t; }
+        if (a > b) { t = a; a = b; b = t; }
+        h->distance_cm = b;
+        h->data_valid = (b != 0xFFFF);
+        h->sample_count = 0;
+        current_index = (uint8_t)((current_index + 1) % US_COUNT);
     }
 }
 
-// 在主循环中调用（例如每隔50ms），用于处理超时或重新触发（本模块自动接收，无需触发）
-void Ultrasonic_Update(void) {
-    // 本驱动不需要额外操作，数据由中断自动接收并解析
-    // 但为了兼容主循环，留空
+uint16_t Ultrasonic_GetDistance(uint8_t index) {
+    if (index >= US_COUNT || !initialized) return 0xFFFF;
+    if (!us_handles[index].data_valid) return 0xFFFF;
+    return us_handles[index].distance_cm;
+}
+
+// ====== TIM4 捕获中断（由 stm32f4xx_it.c 的 TIM4_IRQHandler 转发） ======
+void Ultrasonic_TimerIRQ(void) {
+    uint8_t i;
+    uint32_t cap;
+    US_Handle_t* h;
+
+    for (i = 0; i < US_COUNT; i++) {
+        if (TIM_GetITStatus(US_TIM, echo_it[i]) == RESET) continue;
+        TIM_ClearITPendingBit(US_TIM, echo_it[i]);
+
+        cap = US_GetCapture(i);
+        h = &us_handles[i];
+
+        if (GPIO_ReadInputDataBit(echo_port[i], echo_pin[i]) == Bit_SET) {
+            // 上升沿：记录时刻，切换下降沿捕获
+            h->rising_us = (uint16_t)cap;
+            US_SetPolarity(i, TIM_ICPolarity_Falling);
+        } else {
+            // 下降沿：脉宽 = 下降 - 上升（16 位差值自动处理回绕）
+            h->pulse_us = (uint16_t)((uint16_t)cap - h->rising_us);
+            h->pulse_ready = 1;
+            US_SetPolarity(i, TIM_ICPolarity_Rising);
+        }
+    }
 }

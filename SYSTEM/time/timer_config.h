@@ -14,21 +14,26 @@
 #define OPEN_LOOP_PWM       300     // 开环测试 PWM 占空比 (0~PWM_TIM_ARR)
 #define OPEN_LOOP_DIR       1       // 1: 正转, -1: 反转
 
-// ===== PWM 定时器（左右轮独立定时器）=====
+// ===== PWM 定时器（左右轮已整合到同一个 TIM1，同频同源）=====
 // 左轮 PWM: TIM1_CH1 -> PA8
-#define PWM_TIM             TIM1                    // 左轮 PWM 定时器
+// 右轮 PWM: TIM1_CH2 -> PE11  （原 TIM4_CH1->PD12 已废弃，接线需改到 PE11）
+#define PWM_TIM             TIM1                    // 左右轮 PWM 定时器
+#define PWM_TIM_CLK_EN()    RCC_APB2PeriphClockCmd(RCC_APB2Periph_TIM1, ENABLE)
 #define PWM_TIM_ARR         1000                    // 自动重装载值，决定 PWM 频率
 #define PWM_TIM_PSC         0                       // 预分频器
+
+// 左轮 PWM 通道/引脚 (TIM1_CH1 -> PA8)
+#define PWM_LEFT_CHANNEL    TIM_Channel_1
 #define PWM_LEFT_PORT       GPIOA                   // 左轮 PWM 引脚端口
 #define PWM_LEFT_CH1_PIN    GPIO_Pin_8              // 左轮 PWM 引脚 (TIM1_CH1)
 #define PWM_LEFT_CH1_SRC    GPIO_PinSource8         // 左轮 PWM 引脚源
 
-// 右轮 PWM: TIM4_CH1 -> PD12
-#define PWM_RIGHT_TIM       TIM4                    // 右轮 PWM 定时器
-#define PWM_RIGHT_TIM_CLK() RCC_APB1PeriphClockCmd(RCC_APB1Periph_TIM4, ENABLE)
-#define PWM_RIGHT_PORT      GPIOD                   // 右轮 PWM 引脚端口
-#define PWM_RIGHT_PIN       GPIO_Pin_12             // 右轮 PWM 引脚 (TIM4_CH1)
-#define PWM_RIGHT_SRC       GPIO_PinSource12        // 右轮 PWM 引脚源
+// 右轮 PWM 通道/引脚 (TIM1_CH2 -> PE11)
+#define PWM_RIGHT_CHANNEL   TIM_Channel_2
+#define PWM_RIGHT_TIM       PWM_TIM                 // 与左轮同一个定时器
+#define PWM_RIGHT_CH2_PORT  GPIOE                   // 右轮 PWM 引脚端口
+#define PWM_RIGHT_CH2_PIN   GPIO_Pin_11             // 右轮 PWM 引脚 (TIM1_CH2 = PE11)
+#define PWM_RIGHT_CH2_SRC   GPIO_PinSource11        // 右轮 PWM 引脚源
 
 // 2. 左轮编码器定时器 (建议 TIM2)
 #define ENC_LEFT_TIM        TIM2

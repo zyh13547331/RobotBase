@@ -4,31 +4,50 @@
 #include "stm32f4xx.h"
 #include <stdint.h>
 
-// ================== 硬件配置 ==================
-// 三个超声波的串口句柄
-#define ULTRASONIC_LEFT_USART      USART2
-#define ULTRASONIC_CENTER_USART    USART3
-#define ULTRASONIC_RIGHT_USART     UART4
+#define US_COUNT    3
+#define US_LEFT     0
+#define US_CENTER   1
+#define US_RIGHT    2
 
-// 对应的RX引脚
-// LEFT: PA3
-// CENTER: PB11
-// RIGHT: PC11
+// ================== HC-SR04 硬件配置 ==================
+// 三路 Echo 接 TIM4 输入捕获（1MHz 计时），Trig 为普通 GPIO 输出
+//   左: Trig=PD9   Echo=PD12 (TIM4_CH1)
+//   中: Trig=PD10  Echo=PD13 (TIM4_CH2)
+//   右: Trig=PD11  Echo=PD14 (TIM4_CH3)
+#define US_TIM              TIM4
+#define US_TIM_CLK_EN()     RCC_APB1PeriphClockCmd(RCC_APB1Periph_TIM4, ENABLE)
+#define US_TIM_IRQn         TIM4_IRQn
 
-// ================== 函数声明 ==================
+// Trig 输出引脚（HC-SR04 TRIG）
+#define TRIG_LEFT_PORT      GPIOD
+#define TRIG_LEFT_PIN       GPIO_Pin_9
+#define TRIG_CENTER_PORT    GPIOD
+#define TRIG_CENTER_PIN     GPIO_Pin_10
+#define TRIG_RIGHT_PORT     GPIOD
+#define TRIG_RIGHT_PIN      GPIO_Pin_11
 
-// 初始化三个超声波模块（串口配置 + 中断使能）
+// Echo 输入捕获引脚（HC-SR04 ECHO）-> TIM4
+#define ECHO_LEFT_PORT      GPIOD
+#define ECHO_LEFT_PIN       GPIO_Pin_12
+#define ECHO_LEFT_CHANNEL   TIM_Channel_1
+#define ECHO_CENTER_PORT    GPIOD
+#define ECHO_CENTER_PIN     GPIO_Pin_13
+#define ECHO_CENTER_CHANNEL TIM_Channel_2
+#define ECHO_RIGHT_PORT     GPIOD
+#define ECHO_RIGHT_PIN      GPIO_Pin_14
+#define ECHO_RIGHT_CHANNEL  TIM_Channel_3
+
+// ================== 测距/滤波参数 ==================
+#define US_MAX_DISTANCE_CM  400     // 量程上限(cm)：对应脉宽上限约 23200us
+#define US_SAMPLES_PER_SHOT 3       // 每路每轮采样次数（中值滤波）
+#define US_TIMEOUT_US       30000   // 无回波/回波未结束超时(us)，须 < 65536
+#define US_MIN_PULSE_US     116     // 最小有效脉宽(us) ≈ 2cm，低于此视为毛刺
+#define US_TRIG_GAP_US      10000   // 同路相邻触发最小间隔(us)，防上一次回波余振干扰
+
+// ================== 接口 ==================
 void Ultrasonic_Init(void);
-
-// 获取指定模块的距离（单位：毫米）
-// index: 0=左, 1=中, 2=右
-// 返回值: 距离值（mm），若返回 0xFFFF 表示无效数据或超时
-uint16_t Ultrasonic_GetDistance(uint8_t index);
-
-// 串口中断收到字节后调用，由 stm32f4xx_it.c 转发
-void Ultrasonic_ProcessByte(uint8_t index, uint8_t byte);
-
-// 更新三个模块的数据（建议在主循环中每 50ms 调用一次）
-void Ultrasonic_Update(void);
+void Ultrasonic_Update(void);                    // 主循环周期调用（约 1~10ms）
+uint16_t Ultrasonic_GetDistance(uint8_t index);  // 返回 cm；0xFFFF=无效/超量程
+void Ultrasonic_TimerIRQ(void);                  // TIM4 捕获中断入口（由 stm32f4xx_it.c 转发）
 
 #endif

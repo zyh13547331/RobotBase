@@ -207,47 +207,15 @@ void USART1_IRQHandler(void)
 }
 
 /**
-  * @brief  This function handles USART2 global interrupt request.
-  *         超声波左路串口接收中断。
+  * @brief  HC-SR04 超声波改为 TIM4 输入捕获（见下方 TIM4_IRQHandler）。
+  *         USART2/3/UART4 已释放，待 RDX X5 等新外设接入后再配置对应中断。
   * @param  None
   * @retval None
   */
-void USART2_IRQHandler(void)
+void TIM4_IRQHandler(void)
 {
-    if (USART_GetITStatus(ULTRASONIC_LEFT_USART, USART_IT_RXNE) != RESET)
-    {
-        Ultrasonic_ProcessByte(0, (uint8_t)USART_ReceiveData(ULTRASONIC_LEFT_USART));
-    }
+    Ultrasonic_TimerIRQ();   // 三路 HC-SR04 Echo 捕获（PD12/13/14 -> TIM4_CH1/2/3）
 }
-
-/**
-  * @brief  This function handles USART3 global interrupt request.
-  *         超声波中路串口接收中断。
-  * @param  None
-  * @retval None
-  */
-void USART3_IRQHandler(void)
-{
-    if (USART_GetITStatus(ULTRASONIC_CENTER_USART, USART_IT_RXNE) != RESET)
-    {
-        Ultrasonic_ProcessByte(1, (uint8_t)USART_ReceiveData(ULTRASONIC_CENTER_USART));
-    }
-}
-
-/**
-  * @brief  This function handles UART4 global interrupt request.
-  *         超声波右路串口接收中断。
-  * @param  None
-  * @retval None
-  */
-void UART4_IRQHandler(void)
-{
-    if (USART_GetITStatus(ULTRASONIC_RIGHT_USART, USART_IT_RXNE) != RESET)
-    {
-        Ultrasonic_ProcessByte(2, (uint8_t)USART_ReceiveData(ULTRASONIC_RIGHT_USART));
-    }
-}
-
 /**
   * @brief  This function handles UART5 global interrupt request.
   *         BNO085 串口接收中断。
