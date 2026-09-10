@@ -1,5 +1,6 @@
 #include "ultrasonic.h"
 #include "delay.h"
+#include "timer_config.h"   // time_ms
 #include <string.h>
 
 // ============================================================
@@ -7,25 +8,40 @@
 //   三路共用 TIM4，1MHz 计数；主循环由 Ultrasonic_Update 轮询调度。
 //   每路每轮连测 US_SAMPLES_PER_SHOT 次，中值滤波后输出(cm)。
 //   超时/超量程/毛刺样本统一记为 0xFFFF，整轮中值若为 0xFFFF 则判无效。
+//
+//   边沿判定（2026-09 重写）：
+//     旧实现靠在 ISR 里读 GPIO 电平判断是上升还是下降，ISR 稍晚于窄脉冲
+//     就会误判。现在改为【捕获事件状态机】：
+//       每个测量开始前把极性置为 Rising 且 edge_state=0；
+//       第 1 次捕获必然是上升沿，置为 Falling 且 edge_state=1；
+//       第 2 次捕获必然是下降沿（硬件已按极性过滤）。
+//     GPIO 电平只做交叉校验，不再作为判定依据。
 // ============================================================
 
 // ====== 内部状态 ======
 typedef struct {
     uint8_t  state;              // 0=空闲 1=测量中
+    uint8_t  edge_state;         // 0=等待上升沿 1=等待下降沿
     volatile uint16_t rising_us;    // 上升沿计数值
     volatile uint16_t pulse_us;     // ISR 测得的 Echo 脉宽(us)
-    volatile uint8_t  pulse_ready;  // 1=本次已捕获完整脉宽
+    volatile uint8_t  pulse_ready;  // 1=本次已捕获完整脉宽（或已判为异常）
     uint16_t trig_us;               // 触发时刻计数值
     uint16_t samples[US_SAMPLES_PER_SHOT]; // 每轮样本；0xFFFF=超量程/无效
     uint8_t  sample_count;
     uint16_t distance_cm;           // 最新滤波输出
     uint8_t  data_valid;
     uint32_t round_count;           // 已完成的测量轮数（供上层判断数据新鲜度）
+    uint32_t last_round_tick;       // 最近一轮完成时的系统节拍
+    uint32_t timeout_count;         // 无回波/超时次数
+    uint32_t bad_pulse_count;       // 脉宽不合理次数
+    uint8_t  bad_rounds;            // 连续无效轮数
+    uint16_t skip_rounds;           // 剩余跳过轮数（坏路暂时避开）
 } US_Handle_t;
 
 static US_Handle_t us_handles[US_COUNT];
 static uint8_t current_index = 0;
 static uint8_t initialized = 0;
+static uint32_t us_resync_count = 0;
 
 // ====== 每路硬件映射（0=左 1=中 2=右） ======
 static GPIO_TypeDef* const trig_port[US_COUNT] = { TRIG_LEFT_PORT, TRIG_CENTER_PORT, TRIG_RIGHT_PORT };
@@ -80,6 +96,13 @@ static void US_SetPolarity(uint8_t idx, uint16_t polarity) {
     TIM_ICInit(US_TIM, &ic);
 }
 
+// 每轮测量开始前调用：重新武装为“等待上升沿”，并清掉可能残留的捕获标志
+static void US_ArmRising(uint8_t idx) {
+    us_handles[idx].edge_state = 0;
+    US_SetPolarity(idx, TIM_ICPolarity_Rising);
+    TIM_ClearITPendingBit(US_TIM, echo_it[idx]);
+}
+
 static uint32_t US_GetCapture(uint8_t idx) {
     switch (echo_ch[idx]) {
         case TIM_Channel_1: return TIM_GetCapture1(US_TIM);
@@ -123,8 +146,8 @@ static void Ultrasonic_Trigger(uint8_t index) {
     if (index >= US_COUNT) return;
     US_Handle_t* h = &us_handles[index];
 
-    // 确保从上升沿捕获开始（清掉可能残留的下降沿配置）
-    US_SetPolarity(index, TIM_ICPolarity_Rising);
+    // 重新武装：从“等待上升沿”开始，清掉可能残留的捕获标志
+    US_ArmRising(index);
     h->pulse_ready = 0;
     h->state = 1;                          // 进入测量中
 
@@ -164,6 +187,15 @@ void Ultrasonic_Update(void) {
     h = &us_handles[current_index];
     now = (uint16_t)TIM_GetCounter(US_TIM);
 
+    // 坏路跳过：连续多轮无有效回波的路暂时避开，
+    // 否则一路坏掉会把整个巡检周期拖长（每轮最多 3×30ms）
+    if (h->state == 0 && h->skip_rounds > 0u) {
+        h->skip_rounds--;
+        h->data_valid = 0;
+        current_index = (uint8_t)((current_index + 1) % US_COUNT);
+        return;
+    }
+
     if (h->state == 0) {
         // 保持同路相邻触发最小间隔，防上一次回波余振干扰
         if ((uint16_t)(now - h->trig_us) < US_TRIG_GAP_US) return;
@@ -175,11 +207,12 @@ void Ultrasonic_Update(void) {
     // 测量中：检查是否已完成或超时
     if (h->pulse_ready) {
         uint16_t p = h->pulse_us;
-        // 有效脉宽 116~23200us（约 2~400cm）；毛刺/超量程记为无效样本
-        if (p >= US_MIN_PULSE_US && p <= (US_MAX_DISTANCE_CM * 58u)) {
+        // 有效脉宽 116~23200us（约 2~400cm）；毛刺/越界样本记为无效
+        if (p >= US_MIN_PULSE_US && p <= US_MAX_PULSE_US) {
             h->samples[h->sample_count] = p / 58u;   // us -> cm
         } else {
             h->samples[h->sample_count] = 0xFFFF;    // 无效样本
+            h->bad_pulse_count++;
         }
         h->pulse_ready = 0;
         h->state = 0;
@@ -187,8 +220,11 @@ void Ultrasonic_Update(void) {
     } else if ((uint16_t)(now - h->trig_us) >= US_TIMEOUT_US) {
         // 超时：无回波，或回波未在时限内结束
         h->samples[h->sample_count] = 0xFFFF;
+        h->timeout_count++;
         h->state = 0;
         h->sample_count++;
+        // 重新武装，清掉可能残留的捕获标志，避免跨轮错位
+        US_ArmRising(current_index);
     } else {
         return;   // 继续等待捕获
     }
@@ -201,9 +237,22 @@ void Ultrasonic_Update(void) {
         if (b > c) { t = b; b = c; c = t; }
         if (a > b) { t = a; a = b; b = t; }
         h->distance_cm = b;
-        h->data_valid = (b != 0xFFFF);
+        h->data_valid = (b != 0xFFFF) ? 1u : 0u;
         h->sample_count = 0;
         h->round_count++;
+        h->last_round_tick = time_ms;   // 只要轮次推进就刷新（与“有无回波”无关）
+
+        // 连续无效轮数达上限则暂吇该路
+        if (h->data_valid) {
+            h->bad_rounds = 0;
+        } else if (h->bad_rounds < 0xFFu) {
+            h->bad_rounds++;
+            if (h->bad_rounds >= (uint8_t)US_BAD_ROUNDS_LIMIT) {
+                h->bad_rounds = 0;
+                h->skip_rounds = (uint16_t)US_SKIP_ROUNDS;
+            }
+        }
+
         current_index = (uint8_t)((current_index + 1) % US_COUNT);
     }
 }
@@ -221,7 +270,29 @@ uint32_t Ultrasonic_GetRoundCount(uint8_t index) {
     return us_handles[index].round_count;
 }
 
+// 该路最近一轮完成时的系统节拍。注意：超时/无回波也算“完成一轮”，
+// 所以这个值反映的是“采样调度是否还活着”，而不是“是否有回波”。
+uint32_t Ultrasonic_GetLastRoundTick(uint8_t index) {
+    if (index >= US_COUNT) return 0;
+    return us_handles[index].last_round_tick;
+}
+
+void Ultrasonic_GetStats(Ultrasonic_Stats_t *st) {
+    uint8_t i;
+    if (st == 0) return;
+    for (i = 0; i < US_COUNT; i++) {
+        st->round_count[i]     = us_handles[i].round_count;
+        st->timeout_count[i]   = us_handles[i].timeout_count;
+        st->bad_pulse_count[i] = us_handles[i].bad_pulse_count;
+        st->data_valid[i]      = us_handles[i].data_valid;
+        st->distance_cm[i]     = us_handles[i].data_valid ? us_handles[i].distance_cm : 0xFFFF;
+    }
+    st->resync_count = us_resync_count;
+}
+
 // ====== TIM4 捕获中断（由 stm32f4xx_it.c 的 TIM4_IRQHandler 转发） ======
+// 边沿类型由【捕获事件状态机】决定，不再靠读 GPIO 电平判断；
+// GPIO 电平仅做一次交叉校验，发现错过整个脉冲时重新同步。
 void Ultrasonic_TimerIRQ(void) {
     uint8_t i;
     uint32_t cap;
@@ -234,15 +305,23 @@ void Ultrasonic_TimerIRQ(void) {
         cap = US_GetCapture(i);
         h = &us_handles[i];
 
-        if (GPIO_ReadInputDataBit(echo_port[i], echo_pin[i]) == Bit_SET) {
-            // 上升沿：记录时刻，切换下降沿捕获
-            h->rising_us = (uint16_t)cap;
+        if (h->edge_state == 0) {
+            // 极性=Rising，硬件保证这是上升沿
+            h->rising_us  = (uint16_t)cap;
+            h->edge_state = 1;
             US_SetPolarity(i, TIM_ICPolarity_Falling);
+
+            // 交叉校验：上升沿后引脚应为高。若读到低，
+            // 说明 ISR 延迟垮过了整个脉冲，本次作废并重新同步
+            if (GPIO_ReadInputDataBit(echo_port[i], echo_pin[i]) == Bit_RESET) {
+                us_resync_count++;
+                US_ArmRising(i);
+            }
         } else {
-            // 下降沿：脉宽 = 下降 - 上升（16 位差值自动处理回绕）
-            h->pulse_us = (uint16_t)((uint16_t)cap - h->rising_us);
+            // 极性=Falling，硬件保证这是下降沿
+            h->pulse_us    = (uint16_t)((uint16_t)cap - h->rising_us);  // 16 位差值自动处理回绕
             h->pulse_ready = 1;
-            US_SetPolarity(i, TIM_ICPolarity_Rising);
+            US_ArmRising(i);
         }
     }
 }

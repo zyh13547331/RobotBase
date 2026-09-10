@@ -336,7 +336,7 @@
               <MiscControls></MiscControls>
               <Define>STM32F40_41xxx,USE_STDPERIPH_DRIVER</Define>
               <Undefine></Undefine>
-              <IncludePath>..\CORE;..\SYSTEM\delay;..\SYSTEM\sys;..\SYSTEM\usart;..\USER;..\FWLIB\inc;..\SYSTEM\time;..\SYSTEM\wheel;..\SYSTEM\ultrasonic;..\SYSTEM\bno085;..\SYSTEM\gps;..\SYSTEM\comm</IncludePath>
+              <IncludePath>..\CORE;..\SYSTEM\delay;..\SYSTEM\sys;..\SYSTEM\usart;..\USER;..\FWLIB\inc;..\SYSTEM\time;..\SYSTEM\wheel;..\SYSTEM\ultrasonic;..\SYSTEM\bno085;..\SYSTEM\gps;..\SYSTEM\comm;..\SYSTEM\safety;..\SYSTEM\fault;..\SYSTEM\perf</IncludePath>
             </VariousControls>
           </Cads>
           <Aads>
@@ -621,6 +621,11 @@
               <FilePath>..\SYSTEM\wheel\pid_controller.c</FilePath>
             </File>
             <File>
+              <FileName>motor_control.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\SYSTEM\wheel\motor_control.c</FilePath>
+            </File>
+            <File>
               <FileName>timer_config.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\SYSTEM\time\timer_config.c</FilePath>
@@ -644,6 +649,26 @@
               <FileName>comm.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\SYSTEM\comm\comm.c</FilePath>
+            </File>
+            <File>
+              <FileName>comm_protocol.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\SYSTEM\comm\comm_protocol.c</FilePath>
+            </File>
+            <File>
+              <FileName>chassis.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\SYSTEM\safety\chassis.c</FilePath>
+            </File>
+            <File>
+              <FileName>fault_log.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\SYSTEM\fault\fault_log.c</FilePath>
+            </File>
+            <File>
+              <FileName>perf_mon.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\SYSTEM\perf\perf_mon.c</FilePath>
             </File>
           </Files>
         </Group>

@@ -1,26 +1,31 @@
-实验器材:
-	探索者STM32F4开发板
-	
-实验目的:
-	本实验为新建工程实验，仅供大家新建工程时参考。
-	新建工程详细步骤，请看《STM32F4开发指南-库函数版本》第3.3节。
-	
-硬件资源:
-	1,串口1(波特率:115200,PA9/PA10连接在板载USB转串口芯片CH340上面)
-	
-实验现象:
-	本实验下载后，串口1将不停的输出t的值，打开电脑串口调试助手即可查看现象。 
-	
-注意事项:
-	无.
+RobotBase - STM32F407 robot chassis controller
+================================================
 
+This file is intentionally ASCII-only so that it renders correctly in the
+Keil uVision editor (which uses the system ANSI codepage).
 
-					正点原子@ALIENTEK
-					2014-10-24
-					广州市星翼电子科技有限公司
-					电话：020-38271790
-					传真：020-36773971
-					购买：http://shop62103354.taobao.com
-					http://shop62057469.taobao.com
-					公司网站：www.alientek.com
-					技术论坛：www.openedv.com
+Current documentation (UTF-8) is here:
+
+  README.md                  project overview, hardware map, build, safety model
+  TOOLS/PROTOCOL.md          STM32 <-> RDK X5 binary protocol v2 (frames, CRC, states)
+  TOOLS/ACCEPTANCE.md        on-vehicle safety acceptance checklist
+
+Tools:
+
+  TOOLS/x5_protocol.py            protocol codec (pure python, no serial deps)
+  TOOLS/rdk_x5_comm.py            X5-side demo / CLI (pyserial)
+  TOOLS/test_rdk_x5_protocol.py   offline protocol conformance tests
+  TOOLS/fault_inject.py           hardware-in-the-loop fault injection / safety tests
+
+Quick start:
+
+  python TOOLS/test_rdk_x5_protocol.py -v      # no hardware needed
+  python TOOLS/rdk_x5_comm.py --selftest       # no hardware needed
+  python TOOLS/rdk_x5_comm.py COM7             # talk to the board
+  python TOOLS/fault_inject.py --port COM7     # safety / comm fault injection
+
+WARNING: OPEN_LOOP_TEST must stay 0 in any build that can drive a real vehicle.
+         Setting it to 1 bypasses the whole safety supervisor (bench use only).
+
+Historical note: the original ALIENTEK "new project" readme that used to live
+in this file is preserved as readme_alientek_legacy.txt.

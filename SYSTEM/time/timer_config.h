@@ -14,9 +14,31 @@
 #define OPEN_LOOP_PWM       300     // 开环测试 PWM 占空比 (0~PWM_TIM_ARR)
 #define OPEN_LOOP_DIR       1       // 1: 正转, -1: 反转
 
+// ===== 控制周期：全工程唯一真值（改这里即可）=====
+// 时钟推导（F407, HSE=8MHz, PLL_M=8, PLL_N=336, PLL_P=2）：
+//   SYSCLK = HCLK = 168MHz,  APB1 = HCLK/4 = 42MHz,  APB2 = HCLK/2 = 84MHz
+//   APBx 分频 != 1 时定时器时钟 = APBxClk x2：
+//     TIM1(PWM) / TIM4(超声) 时钟 = 168MHz
+//     TIM2/TIM3(编码器) / TIM6(系统) 时钟 = 84MHz
+// !! 注意 !! 早期版本把 TIM6 时钟误当成 168MHz，PSC=16800 实际得到 20ms 而非 10ms。
+#define CTRL_TICK_MS        10u                     // 控制/上报周期 (ms) = 100Hz
+#define CTRL_DT_S           (0.001f * (float)CTRL_TICK_MS)
+#define CTRL_TICK_HZ        (1000u / CTRL_TICK_MS)
+
+// 定时常量（供 init 与自检共用）
+#define TIM6_INPUT_HZ       (84000000u)             // TIM6 计数时钟 = 84MHz
+#define SYS_TIM_TICK_HZ     (10000u)                // 分频后计数频率 = 10kHz
+
+// 系统节拍：TIM6 ISR 每 CTRL_TICK_MS 递增一次；单调递增、永不回零。
+// 32 位读写是原子的，可直接在中断/主循环同时访问。
+extern volatile uint32_t time_ms;
+
 // ===== PWM 定时器（左右轮已整合到同一个 TIM1，同频同源）=====
 // 左轮 PWM: TIM1_CH1 -> PA8
 // 右轮 PWM: TIM1_CH2 -> PE11  （原 TIM4_CH1->PD12 已废弃，接线需改到 PE11）
+// 实际 PWM 频率 = 168MHz / (PSC+1) / (ARR+1) = 167.8kHz
+// TODO(硬件待确认)：该频率是否在驱动器允许范围内，需按驱动器数据手册与温升实测确认；
+//                  若需降低，改 ARR(如 4199 -> 40kHz)后必须重新标定 PID 输出量程。
 #define PWM_TIM             TIM1                    // 左右轮 PWM 定时器
 #define PWM_TIM_CLK_EN()    RCC_APB2PeriphClockCmd(RCC_APB2Periph_TIM1, ENABLE)
 #define PWM_TIM_ARR         1000                    // 自动重装载值，决定 PWM 频率
@@ -51,13 +73,18 @@
 #define ENC_RIGHT_PIN_CH2   GPIO_Pin_5   // TIM3_CH2 (PB5)
 #define ENC_RIGHT_AF        GPIO_AF_TIM3
 
-// 4. 系统定时器 (10ms 中断) 建议 TIM6 或 TIM7
+// 4. 系统定时器（CTRL_TICK_MS 中断）建议 TIM6 或 TIM7
 #define SYS_TIM             TIM6
 #define SYS_TIM_CLK_EN()    RCC_APB1PeriphClockCmd(RCC_APB1Periph_TIM6, ENABLE)
 #define SYS_TIM_IRQn        TIM6_DAC_IRQn
 #define SYS_TIM_IRQHandler  TIM6_DAC_IRQHandler
-#define SYS_TIM_PSC         (16800 - 1)  // 计数频率 = 168MHz / 16800 = 10kHz (0.1ms)
-#define SYS_TIM_ARR         (100 - 1)    // 计数 100 次 = 10ms
+// 84MHz / 8400 = 10kHz (0.1ms)；计数 100 次 = 10ms = 100Hz
+#define SYS_TIM_PSC         ((TIM6_INPUT_HZ / SYS_TIM_TICK_HZ) - 1u)        // = 8400 - 1
+#define SYS_TIM_ARR         ((SYS_TIM_TICK_HZ / CTRL_TICK_HZ) - 1u)         // = 100 - 1
+// 编译期校验：若分频不整除会悄悄改变控制周期，这里直接报错
+typedef char timer_cfg_psc_ok[(TIM6_INPUT_HZ % SYS_TIM_TICK_HZ) == 0u ? 1 : -1];
+typedef char timer_cfg_arr_ok[(SYS_TIM_TICK_HZ % CTRL_TICK_HZ) == 0u ? 1 : -1];
+typedef char timer_cfg_psc_range_ok[((TIM6_INPUT_HZ / SYS_TIM_TICK_HZ) <= 65536u) ? 1 : -1];
 
 // 5. 可选额外系统定时器 (如 TIM7 或 TIM5)
 // #define EXTRA_TIM           TIM7
@@ -68,7 +95,15 @@
 
 void Timer_PWM_Init(void);
 void Timer_Encoder_Init(TIM_TypeDef* TIMx, GPIO_TypeDef* GPIOx, uint16_t pin_ch1, uint16_t pin_ch2, uint8_t AF);
+// 两段式：Timer_System_Init() 只配时基（不产生中断、不开 NVIC）；
+// Timer_System_Start() 在电机句柄/PID/安全状态全部就绪后才清 UIF 并使能中断与计数。
 void Timer_System_Init(void);
+void Timer_System_Start(void);
+void Timer_TickHook(void);          // 由 TIM6 ISR 每拍调用（实测周期用）
+// 用 DWT 周期计数实测 TIM6 中断间隔
+uint32_t Timer_GetMeasuredTickMs(void);
+uint32_t Timer_GetMeasuredTickNs(void);
+uint32_t Timer_GetMeasuredTickCount(void);
 // void Timer_Extra_Init(void); // 如需额外定时器
 
 // 电机方向引脚
@@ -88,6 +123,13 @@ void Timer_System_Init(void);
 #define WHEEL_COUNTS_PER_REV  1456
 #define WHEEL_DIAMETER_MM     65     // TODO: 轮子外径(mm)，用于换算 mm/s / m/s，请按实际填写
 
+// ===== 轮速单位换算（全工程共用，避免各处重复定义）=====
+//   rps     = counts/s ÷ WHEEL_COUNTS_PER_REV
+//   counts/s = mm/s × WHEEL_COUNTS_PER_REV / (π × 轮径)
+#define WHEEL_CIRC_MM         (3.14159265f * (float)WHEEL_DIAMETER_MM)
+#define WHEEL_COUNTS_TO_MMPS(c)  ((float)(c) * WHEEL_CIRC_MM / (float)WHEEL_COUNTS_PER_REV)
+#define WHEEL_MMPS_TO_COUNTS(v)  ((float)(v) * (float)WHEEL_COUNTS_PER_REV / WHEEL_CIRC_MM)
+
 // ===== PID 参数（速度控制）=====
 // 控制反馈与目标统一用 counts/s；轮速换算关系：
 //   rps  = counts/s ÷ WHEEL_COUNTS_PER_REV
@@ -105,5 +147,8 @@ void Timer_System_Init(void);
 #define PID_RIGHT_KI          0.10f
 #define PID_RIGHT_KD          0.0f
 #define PID_RIGHT_SETPOINT    (PID_RIGHT_SPEED_RPS * WHEEL_COUNTS_PER_REV)  // = SPEED_RPS×1456
+
+// PID 微分/积分时间尺度统一取控制周期，避免时基与 dt 不一致
+#define PID_DT                CTRL_DT_S
 
 #endif

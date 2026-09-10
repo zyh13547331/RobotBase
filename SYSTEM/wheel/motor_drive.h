@@ -22,6 +22,7 @@ typedef struct {
     volatile int32_t encoder_count;
     int32_t last_encoder_count;
     uint16_t last_raw;          // 上一次读到的原始计数器值（用于差分回绕处理）
+    uint8_t  dir_current;       // 当前方向状态 1/-1/0（用于换向静默判断）
 
     // 计算出的速度
     float speed_rps;    // 转/秒
@@ -32,6 +33,16 @@ void Motor_Init(Motor_HandleTypeDef* motor);
 void Motor_SetPWM(Motor_HandleTypeDef* motor, int32_t pwm);
 void Motor_SetDirection(Motor_HandleTypeDef* motor, int8_t dir);  // 1:正转, -1:反转, 0:刹车
 void Motor_UpdateEncoder(Motor_HandleTypeDef* motor);
-void Motor_ComputeSpeed(Motor_HandleTypeDef* motor, float dt_sec);
+// 速度换算。counts_per_rev 必须传实测标定值（WHEEL_COUNTS_PER_REV），
+// 不要再依赖任何默认的 ENCODER_PPR 宏，否则单位会错。
+void Motor_ComputeSpeed(Motor_HandleTypeDef* motor, float dt_sec, uint32_t counts_per_rev);
+
+// ===== 安全停车系列 =====
+// Motor_StopPWM  : 仅把 PWM 比较值清零（保留方向脚）
+// Motor_Brake    : PWM 清零 + 两个方向脚拉低（刹车/滑行，取决于驱动器）
+// Motor_SafeStop : 安全停车语义，等价于 Motor_Brake，用于急停/失联/故障路径
+void Motor_StopPWM(Motor_HandleTypeDef* motor);
+void Motor_Brake(Motor_HandleTypeDef* motor);
+void Motor_SafeStop(Motor_HandleTypeDef* motor);
 
 #endif

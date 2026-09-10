@@ -1,37 +1,101 @@
 #include "function.h"
-#include "delay.h"
 #include "usart.h"
-#include "bno085.h"
+#include <string.h>
+#include <stdio.h>
 
 Motor_HandleTypeDef motor_left, motor_right;
 PID_HandleTypeDef pid_left, pid_right;
+WheelCtrl_t wheel_left, wheel_right;
+
 static BNO085_Data_t imu;
 
-volatile uint32_t time_ms = 0; // 系统节拍（TIM6 每 10ms +1，单调递增，通信时间戳用）
+// 系统节拍：TIM6 ISR 每 CTRL_TICK_MS +1，单调递增、永不回零
+volatile uint32_t time_ms = 0;
 
 // ===== RDK X5 通信 =====
-static Comm_UpData_t   comm_up;    // 上行帧装配缓存
-// 速度目标（counts/s）：主循环写入、TIM6 中断读取。int32 写入在 ARM 上是原子的
-volatile int32_t comm_target_left  = 0;
-volatile int32_t comm_target_right = 0;
+static Comm_UpPayload_t comm_up;    // 上行帧装配缓存
+
+// 控制环就绪门控：TIM6 中断一旦提前进入，这里必须能拦住输出
+static volatile uint8_t s_control_ready = 0;
+
+// ============================================================
+//  上电阶段先把功率级置于安全态
+//  从复位到 GPIO 配置完成之间，PWM/方向脚是浮空输入，
+//  驱动器可能把它当成随机电平。所以这里用最快的方式先把
+//  方向脚和 PWM 脚都拉低，后续再由 Timer/Motor 初始化接管。
+// ============================================================
+static void Motor_Pins_SafeState(void)
+{
+    GPIO_InitTypeDef g;
+
+    RCC_AHB1PeriphClockCmd(RCC_AHB1Periph_GPIOA | RCC_AHB1Periph_GPIOB | RCC_AHB1Periph_GPIOE, ENABLE);
+
+    g.GPIO_Mode  = GPIO_Mode_OUT;
+    g.GPIO_Speed = GPIO_Speed_50MHz;
+    g.GPIO_OType = GPIO_OType_PP;
+    g.GPIO_PuPd  = GPIO_PuPd_DOWN;
+
+    // 方向脚：两路都拉低（停止/刹车，具体语义需对照驱动器手册）
+    g.GPIO_Pin = LEFT_DIR1_PIN;
+    GPIO_Init(LEFT_DIR1_PORT, &g);
+    GPIO_ResetBits(LEFT_DIR1_PORT, LEFT_DIR1_PIN);
+
+    g.GPIO_Pin = LEFT_DIR2_PIN;
+    GPIO_Init(LEFT_DIR2_PORT, &g);
+    GPIO_ResetBits(LEFT_DIR2_PORT, LEFT_DIR2_PIN);
+
+    g.GPIO_Pin = RIGHT_DIR1_PIN;
+    GPIO_Init(RIGHT_DIR1_PORT, &g);
+    GPIO_ResetBits(RIGHT_DIR1_PORT, RIGHT_DIR1_PIN);
+
+    g.GPIO_Pin = RIGHT_DIR2_PIN;
+    GPIO_Init(RIGHT_DIR2_PORT, &g);
+    GPIO_ResetBits(RIGHT_DIR2_PORT, RIGHT_DIR2_PIN);
+
+    // PWM 脚：TIM1 接管前先作为普通输出拉低
+    g.GPIO_Pin = PWM_LEFT_CH1_PIN;
+    GPIO_Init(PWM_LEFT_PORT, &g);
+    GPIO_ResetBits(PWM_LEFT_PORT, PWM_LEFT_CH1_PIN);
+
+    g.GPIO_Pin = PWM_RIGHT_CH2_PIN;
+    GPIO_Init(PWM_RIGHT_CH2_PORT, &g);
+    GPIO_ResetBits(PWM_RIGHT_CH2_PORT, PWM_RIGHT_CH2_PIN);
+}
 
 void Init(void)
 {
+    // 0) 最早期：把功率级置成安全态（引脚未配置前的浮空窗口）
+    Motor_Pins_SafeState();
+
     delay_init(168);
     uart_init(115200);
 
-    // 1. 调用 timer_config 里的初始化函数
+    // 1) 故障/复位原因必须最早读取：任何其它代码都可能把 RCC 标志清掉
+    FaultLog_Init();
+
+    // 2) 性能监控（DWT），后续 ISR 计时与栈水位都靠它
+    Perf_Init();
+    Perf_SetIsrBudgetUs(PERF_ID_TIM6,    500u);   // 控制环预算 500us（周期 10ms）
+    Perf_SetIsrBudgetUs(PERF_ID_TIM4,    100u);
+    Perf_SetIsrBudgetUs(PERF_ID_USART2,  100u);
+    Perf_SetIsrBudgetUs(PERF_ID_UART5,   100u);
+    Perf_SetIsrBudgetUs(PERF_ID_USART6,  100u);
+
+    // 3) 定时器：PWM / 编码器 / 系统时基
+    //    Timer_System_Init() 只配时基，不开中断也不启动计数，
+    //    真正启动放到本函数最后（见步骤 10）
     Timer_PWM_Init();
     Timer_Encoder_Init(ENC_LEFT_TIM, ENC_LEFT_PORT, ENC_LEFT_PIN_CH1, ENC_LEFT_PIN_CH2, ENC_LEFT_AF);
     Timer_Encoder_Init(ENC_RIGHT_TIM, ENC_RIGHT_PORT, ENC_RIGHT_PIN_CH1, ENC_RIGHT_PIN_CH2, ENC_RIGHT_AF);
     Timer_System_Init();
 
-    Ultrasonic_Init(); // 初始化 HC-SR04（TIM4 输入捕获测距）
-    BNO085_Init();     // 初始化 BNO085 姿态传感器（串口 + 中断）
-    GPS_Init(9600);    // 初始化 GPS（USART6，波特率按模块实际调整）
-    Comm_Init();       // 初始化 RDK X5 通信（USART2, 115200，双向二进制帧）
+    // 4) 传感器与通信
+    Ultrasonic_Init(); // HC-SR04（TIM4 输入捕获测距）
+    BNO085_Init();     // 姿态传感器（UART5）
+    GPS_Init(9600);    // GPS（USART6）
+    Comm_Init();       // RDK X5（USART2, DMA 接收 + 中断发送）
 
-    // 2. 填充电机句柄（参数来自 timer_config.h 的宏）
+    // 5) 填充电机句柄（参数来自 timer_config.h 的宏）
     motor_left.pwm_tim = PWM_TIM;
     motor_left.pwm_channel = PWM_LEFT_CHANNEL; // TIM1_CH1 (PA8)
     motor_left.pwm_period = PWM_TIM_ARR;
@@ -52,136 +116,106 @@ void Init(void)
     motor_right.encoder_tim = ENC_RIGHT_TIM;
     Motor_Init(&motor_right);
 
-    // 3. PID 参数（也来自宏）
+    // 6) PID 参数（dt 与控制周期严格一致）
     PID_Init(&pid_left);
     pid_left.Kp = PID_LEFT_KP;
     pid_left.Ki = PID_LEFT_KI;
     pid_left.Kd = PID_LEFT_KD;
-    pid_left.setpoint = PID_LEFT_SETPOINT;
+    pid_left.setpoint = 0.0f;              // 目标由安全监督器给定
     pid_left.output_max = PWM_TIM_ARR;
     pid_left.output_min = -PWM_TIM_ARR;
-    pid_left.dt = 0.01f;
+    pid_left.dt = PID_DT;
 
     PID_Init(&pid_right);
     pid_right.Kp = PID_RIGHT_KP;
     pid_right.Ki = PID_RIGHT_KI;
     pid_right.Kd = PID_RIGHT_KD;
-    pid_right.setpoint = PID_RIGHT_SETPOINT;
+    pid_right.setpoint = 0.0f;
     pid_right.output_max = PWM_TIM_ARR;
     pid_right.output_min = -PWM_TIM_ARR;
-    pid_right.dt = 0.01f;
+    pid_right.dt = PID_DT;
 
+    // 7) 轮控制器（含换向静默与安全停车）
+    Wheel_Init(&wheel_left,  &motor_left,  &pid_left);
+    Wheel_Init(&wheel_right, &motor_right, &pid_right);
+
+    // 8) 安全监督器：会读取上电时的故障锁存（如看门狗复位）
+    memset(&comm_up, 0, sizeof(comm_up));
+    Chassis_Init(&wheel_left, &wheel_right);
+
+    // 9) 看门狗：放在最后启动，避免初始化耗时导致误复位
+    Watchdog_Init();
+
+    // 启动诊断
+    printf("\r\n===== RobotBase boot =====\r\n");
+    printf("reset:%s boot:%lu fault:%s cnt:%lu\r\n",
+           FaultLog_ResetReasonToString(FaultLog_GetResetReason()),
+           (unsigned long)FaultLog_GetBootCount(),
+           FaultLog_CodeToString(FaultLog_GetLastFault()),
+           (unsigned long)FaultLog_GetFaultCount());
+    printf("ctrl tick:%ums(%.1fHz) TIM6 PSC:%u ARR:%u\r\n",
+           (unsigned)CTRL_TICK_MS, (double)CTRL_TICK_HZ,
+           (unsigned)SYS_TIM_PSC, (unsigned)SYS_TIM_ARR);
+    printf("stack used:%lu/%lu bytes (at risk:%d)\r\n",
+           (unsigned long)Perf_StackUsedBytes(), (unsigned long)Perf_StackSizeBytes(),
+           (int)Perf_StackIsAtRisk());
+
+    // 协议层自检：CRC 标准向量 + 上行/下行黄金向量 + 故障注入
+    // （与 TOOLS/test_rdk_x5_protocol.py 使用同一组期望值）
+    {
+        uint8_t f = Comm_SelfTest();
+        printf("comm selftest: %s (fail mask:0x%02X)\r\n",
+               (f == 0u) ? "PASS" : "FAIL", (unsigned)f);
+    }
+    if (Chassis_IsFaultLatched()) {
+        printf("[WARN] fault latched (%s): motion blocked until cleared\r\n",
+               FaultLog_CodeToString((FaultCode_t)Chassis_GetFaultCode()));
+        printf("[WARN] send downlink CLEAR_FAULT or press 'R' on console\r\n");
+    }
     printf("System Init Done.\r\n");
+
+    // 10) 万事俱备：清 UIF -> 开中断/NVIC -> 启动计数
+    s_control_ready = 1;
+    Timer_System_Start();
 }
 
 /**
- * @brief  单轮速度闭环驱动（带滞回换向，避免正反转频繁切换导致抽搐）
- * @param  motor  电机句柄
- * @param  pid    PID 句柄
- * @param  speed  当前实际速度 (counts/s)
- * @param  dir_state 指向当前方向状态 (-1/0/1)，跨周期保持以实现滞回
- */
-static void DriveMotor(Motor_HandleTypeDef *motor, PID_HandleTypeDef *pid,
-                       float speed, int8_t *dir_state)
-{
-    const int32_t MIN_PWM  = 100;  // 最小启动 PWM（仅静止时用于克服静摩擦，勿过大）
-    const int32_t DIR_HYST = 25;   // 换向滞回/死区：PID 输出须超过此值才换向或启动
-    const float SPEED_EPS  = 20.0f;// 判定"静止"的速度阈值 (counts/s)
-
-    float pwm = PID_Update(pid, speed);
-    int32_t out = (int32_t)pwm;
-
-    // 滞回换向：仅当输出反向且超过滞回阈值时才切换方向
-    if (out > DIR_HYST)
-    {
-        *dir_state = 1;
-    }
-    else if (out < -DIR_HYST)
-    {
-        *dir_state = -1;
-    }
-    // 否则保持 *dir_state 不变（滞回，避免在 0 附近抖动）
-
-    if (*dir_state == 0)
-    {
-        // 无方向：停止
-        Motor_SetDirection(motor, 0);
-        Motor_SetPWM(motor, 0);
-        return;
-    }
-
-    int32_t mag = (out < 0) ? -out : out;
-    if (mag > (int32_t)motor->pwm_period)
-        mag = (int32_t)motor->pwm_period;
-
-    // 仅当电机静止（还没转起来）时才用 MIN_PWM 强制启动；
-    // 一旦转起来，PWM 直接跟随 PID 输出，可平滑降到低值以匹配目标速度，
-    // 避免 MIN_PWM 钳制导致速度降不下来而只能靠换向（抽搐）。
-    float spd_abs = (speed < 0) ? -speed : speed;
-    if (spd_abs < SPEED_EPS && mag < MIN_PWM)
-    {
-        mag = MIN_PWM; // 静止启动：克服静摩擦
-    }
-    // 若 PID 输出本身为 0（目标已到），则直接停止
-    if (mag < 5)
-        mag = 0;
-
-    Motor_SetDirection(motor, *dir_state);
-    Motor_SetPWM(motor, mag);
-}
-
-/**
- * @brief  10ms 周期执行的速度闭环控制（在 TIM6 中断中调用）
- *         速度控制：PID 输入为实际转速(counts/s)，目标为设定的目标速度。
+ * @brief  100Hz 控制拍（TIM6 中断）
+ *         只有底盘处于 RUN 状态才会走 PID；其余任何状态都绕过 PID
+ *         直接执行经验证的安全停车，绝不用“把目标写成 0”来代替停车。
  */
 void Motor_Control_Update(void)
 {
-#if !OPEN_LOOP_TEST                     // 开环测试模式下禁用 PID 闭环
-    static int8_t dir_l = 0, dir_r = 0; // 左右轮当前方向状态（滞回）
+#if OPEN_LOOP_TEST
+    // 开环标定模式：控制环不参与，安全监督器仍会运行
+    return;
+#else
+    // 初始化未完成：任何情况下都不允许输出
+    if (!s_control_ready)
+    {
+        Wheel_SafeStop(&wheel_left);
+        Wheel_SafeStop(&wheel_right);
+        return;
+    }
 
-    const float DT = 0.01f; // 控制周期 10ms
+    // 急停 / 失联 / 近障碍 / 传感器过期 / 内部故障：一律绕过 PID
+    if (!Chassis_IsRunAllowed())
+    {
+        Wheel_SafeStop(&wheel_left);
+        Wheel_SafeStop(&wheel_right);
+        return;
+    }
 
-    // 1. 更新编码器并计算实际速度（counts/s）
-    Motor_UpdateEncoder(&motor_left);
-    Motor_UpdateEncoder(&motor_right);
-    float speed_l = (motor_left.encoder_count - motor_left.last_encoder_count) / DT;
-    float speed_r = (motor_right.encoder_count - motor_right.last_encoder_count) / DT;
-    motor_left.last_encoder_count = motor_left.encoder_count;
-    motor_right.last_encoder_count = motor_right.encoder_count;
-
-    // 轮速（转/秒）——供通信层换算 mm/s 上报
-    motor_left.speed_rps  = speed_l / (float)WHEEL_COUNTS_PER_REV;
-    motor_right.speed_rps = speed_r / (float)WHEEL_COUNTS_PER_REV;
-
-#if COMM_USE_X5_TARGETS
-    // 速度目标由 RDK X5 下行帧给定；失联/未使能时 comm_target_* 被主循环置 0（停车）
-    pid_left.setpoint  = (float)comm_target_left;
-    pid_right.setpoint = (float)comm_target_right;
+    // 目标已由安全监督器做过限幅/斜坡/反向保护
+    Wheel_Update(&wheel_left,  (float)Chassis_GetSetpointLeft());
+    Wheel_Update(&wheel_right, (float)Chassis_GetSetpointRight());
 #endif
-
-    // 2. 单轮驱动（含 PID 计算 + 滞回换向 + PWM 输出）
-    DriveMotor(&motor_left, &pid_left, speed_l, &dir_l);
-    DriveMotor(&motor_right, &pid_right, speed_r, &dir_r);
-#endif
-}
-
-/**
- * @brief  读取三个超声波测距（左/中/右）
- * @param  left    左测距结果 (cm)
- * @param  center  中测距结果 (cm)
- * @param  right   右测距结果 (cm)
- * @note   返回 0xFFFF 表示无效/超量程/无回波
- */
-static void ReadUltrasonic(uint16_t *left, uint16_t *center, uint16_t *right)
-{
-    *left   = Ultrasonic_GetDistance(0);
-    *center = Ultrasonic_GetDistance(1);
-    *right  = Ultrasonic_GetDistance(2);
 }
 
 /**
  * @brief  读取 IMU 姿态角（刷新文件级静态数据 imu）
  * @retval 1 有新数据；0 无新数据
+ * @note   超时/错误只打印告警，不阻塞；过期数据由 flags(IMU_STALE) 上报
  */
 static uint8_t ReadIMU(void)
 {
@@ -189,24 +223,32 @@ static uint8_t ReadIMU(void)
 }
 
 /**
- * @brief  RDK X5 通信任务（主循环调用，内部按 100Hz 节流）
- *         - 上行：IMU/轮速/超声波/GPS 打成一帧，附序号、时间戳、超声波数据年龄
- *         - 下行：解析指令转成 PID 目标；链路超时(500ms) 则强制目标清零（停车）
- * @param  us_left/us_center/us_right  当前三路超声波测距(cm)，0xFFFF=无效
+ * @brief  RDK X5 通信任务（主循环调用）
+ *         - 每轮都取下行帧交给安全监督器（漏掉就会被判失联 -> 安全停车，这是有意设计）
+ *         - 上行按 COMM_UP_PERIOD_TICKS 节流（默认 100Hz）
+ *         注意：下行在这里解析交付，但【安全判定不在主循环】，
+ *         主循环卡住时 Chassis_Update() 会在超时窗口内独立进入安全状态。
  */
-static void Comm_Task(uint16_t us_left, uint16_t us_center, uint16_t us_right)
+static void Comm_Task(void)
 {
     static uint32_t last_tick = 0;                     // 上次发送的系统节拍
     static uint32_t us_round_last[US_COUNT] = {0};     // 上次看到的超声波轮次
     static uint32_t us_stamp[US_COUNT] = {0};          // 该轮次对应的时刻(tick)
-    Comm_DownData_t cmd;
-    GPS_Data_t *gps;
+    static uint32_t s_down_frames = 0;
+    Comm_DownCmd_t  cmd;
+    Chassis_Stats_t cs;
+    Comm_Stats_t    st;
+    GPS_Data_t     *gps;
     uint8_t  i;
     uint32_t age;
+    uint32_t now = time_ms;
 
-    // 每个 10ms 系统节拍发一帧（100Hz），与 TIM6 控制环同拍
-    if (time_ms == last_tick) return;
-    last_tick = time_ms;
+    // ---- 下行：把每一帧合法命令交给安全监督器 ----
+    if (Comm_GetDown(&cmd))
+    {
+        s_down_frames++;
+        Chassis_OnDownlink(&cmd);
+    }
 
     // ---- 超声波数据年龄：轮次变化 => 有新数据 ----
     for (i = 0; i < US_COUNT; i++)
@@ -215,27 +257,43 @@ static void Comm_Task(uint16_t us_left, uint16_t us_center, uint16_t us_right)
         if (r != us_round_last[i])
         {
             us_round_last[i] = r;
-            us_stamp[i] = time_ms;
+            us_stamp[i] = now;
         }
     }
     age = 0;
     for (i = 0; i < US_COUNT; i++)
     {
-        uint32_t a = time_ms - us_stamp[i];
+        uint32_t a = now - us_stamp[i];
         if (a > age) age = a;                          // 取最旧一路
     }
 
+    // ---- 上行节流 ----
+    if ((uint32_t)(now - last_tick) < COMM_UP_PERIOD_TICKS) return;
+    last_tick = now;
+
     // ---- 装配上行帧 ----
-    comm_up.t_ms        = (uint16_t)(time_ms * 10u);   // tick(10ms) -> ms
-    comm_up.speed_left  = (int32_t)(motor_left.speed_rps  * COMM_WHEEL_CIRC_MM);
-    comm_up.speed_right = (int32_t)(motor_right.speed_rps * COMM_WHEEL_CIRC_MM);
+    Chassis_GetStats(&cs);
+    Comm_GetStats(&st);
+
+    comm_up.t_ms        = now * CTRL_TICK_MS;                                   // tick -> ms
+    comm_up.state       = (uint8_t)Chassis_GetState();
+    comm_up.flags       = Chassis_GetFlags();
+    comm_up.speed_left  = (int32_t)WHEEL_COUNTS_TO_MMPS(Wheel_GetSpeed(&wheel_left));
+    comm_up.speed_right = (int32_t)WHEEL_COUNTS_TO_MMPS(Wheel_GetSpeed(&wheel_right));
     comm_up.yaw         = (int16_t)(imu.yaw   * 100.0f);   // 度 -> 0.01°
     comm_up.pitch       = (int16_t)(imu.pitch * 100.0f);
     comm_up.roll        = (int16_t)(imu.roll  * 100.0f);
-    comm_up.us_left     = us_left;
-    comm_up.us_center   = us_center;
-    comm_up.us_right    = us_right;
+    comm_up.us_left     = Ultrasonic_GetDistance(US_LEFT);
+    comm_up.us_center   = Ultrasonic_GetDistance(US_CENTER);
+    comm_up.us_right    = Ultrasonic_GetDistance(US_RIGHT);
     comm_up.us_age      = (age > 254u) ? 0xFFu : (uint8_t)age;   // 单位 10ms，0xFF=从未更新
+    comm_up.fault_code  = Chassis_GetFaultCode();
+    comm_up.reset_reason= (uint8_t)FaultLog_GetResetReason();
+    comm_up.imu_age     = ((now - BNO085_GetLastTick()) > 254u)
+                        ? 0xFFu : (uint8_t)(now - BNO085_GetLastTick());
+    comm_up.rx_err_cnt  = (uint16_t)(st.rx_crc_err + st.rx_len_err + st.rx_type_err +
+                                     st.rx_tail_err + st.rx_timeout + st.rx_overrun);
+    comm_up.tx_drop_cnt = (uint16_t)st.tx_frame_drop;
 
     gps = GPS_GetData();
     if (gps != 0 && gps->data_valid)
@@ -255,94 +313,194 @@ static void Comm_Task(uint16_t us_left, uint16_t us_center, uint16_t us_right)
         comm_up.altitude  = 0.0f;
     }
 
-    Comm_SendUp(&comm_up);          // 非阻塞：整帧入环形缓冲，TX 中断发出
+    Comm_SendUp(&comm_up);      // 非阻塞：整帧原子入环形缓冲，TX 中断发出
+}
 
-    // ---- 应用下行指令 ----
-    if (Comm_GetDown(&cmd))
+/**
+ * @brief  串口控制台命令（USART1 调试口，行尾 \\r\\n 触发）
+ *         这是"没有上位机时也能立刻安全停车"的软件通道：
+ *           E = 急停锁存   R = 解除急停/故障锁存
+ *           S = 打印状态   C = 打印性能/栈统计
+ */
+static void Console_Task(void)
+{
+    char line[48];
+
+    if (!UART_GetConsoleLine(line, (uint16_t)sizeof(line))) return;
+
+    switch (line[0])
     {
-        if ((cmd.flags & 0x01) != 0 && Comm_IsLinkAlive())
+        case 'E': case 'e':
+            Chassis_RequestEstop();
+            printf("[CMD] ESTOP latched (send 'R' to clear)\r\n");
+            break;
+
+        case 'R': case 'r':
+            Chassis_ClearEstop();
+            Chassis_ClearFault();
+            printf("[CMD] estop/fault cleared\r\n");
+            break;
+
+        case 'S': case 's':
+            Debug_PrintStatus();
+            break;
+
+        case 'C': case 'c':
+            Debug_PrintPerf();
+            break;
+
+        case 'T': case 't':
         {
-            comm_target_left  = (int32_t)COMM_MMPS_TO_COUNTS(cmd.target_left);
-            comm_target_right = (int32_t)COMM_MMPS_TO_COUNTS(cmd.target_right);
+            uint8_t f = Comm_SelfTest();
+            printf("[CMD] comm selftest %s (fail mask:0x%02X)\r\n",
+                   (f == 0u) ? "PASS" : "FAIL", (unsigned)f);
+            break;
         }
-        else
-        {
-            comm_target_left  = 0;      // 急停/未使能
-            comm_target_right = 0;
-        }
+
+        default:
+            printf("[CMD] E=estop R=clear S=status C=perf T=selftest\r\n");
+            break;
     }
-    else if (!Comm_IsLinkAlive())
-    {
-        comm_target_left  = 0;          // 链路超时：停车保命
-        comm_target_right = 0;
+}
+
+/**
+ * @brief  状态快照打印（非阻塞）
+ */
+void Debug_PrintStatus(void)
+{
+    Chassis_Stats_t cs;
+    Comm_Stats_t    st;
+    Ultrasonic_Stats_t us;
+    GPS_Data_t *g;
+    uint32_t imu_age;
+    uint8_t  i;
+
+    Chassis_GetStats(&cs);
+    Comm_GetStats(&st);
+    Ultrasonic_GetStats(&us);
+    g = GPS_GetData();
+    imu_age = time_ms - BNO085_GetLastTick();
+
+    printf("STATE %s  flags:0x%02X  link:%d  cmd_left:%d  us_min:%dcm\r\n",
+           Chassis_StateToString(Chassis_GetState()), Chassis_GetFlags(),
+           (int)cs.link_alive, (int)cs.cmd_ticks_left, (int)cs.us_min_cm);
+    printf("SET   spL:%ld  spR:%ld (counts/s)  measL:%.0f  measR:%.0f\r\n",
+           (long)Chassis_GetSetpointLeft(), (long)Chassis_GetSetpointRight(),
+           (double)Wheel_GetSpeed(&wheel_left), (double)Wheel_GetSpeed(&wheel_right));
+    printf("ENC   L:%ld  R:%ld\r\n",
+           (long)motor_left.encoder_count, (long)motor_right.encoder_count);
+    printf("IMU   yaw:%.2f pitch:%.2f roll:%.2f  age:%lu tick  frames:%lu\r\n",
+           (double)imu.yaw, (double)imu.pitch, (double)imu.roll,
+           (unsigned long)imu_age, (unsigned long)BNO085_GetFrameCount());
+    printf("US    ");
+    for (i = 0; i < US_COUNT; i++) {
+        printf("%d:%dcm(tmo:%lu bad:%lu) ", (int)i, (int)us.distance_cm[i],
+               (unsigned long)us.timeout_count[i], (unsigned long)us.bad_pulse_count[i]);
     }
+    printf(" resync:%lu\r\n", (unsigned long)us.resync_count);
+    printf("GPS   fix:%d sat:%d valid:%d  age:%lu tick\r\n",
+           (int)g->fix, (int)g->sat_num, (int)g->data_valid,
+           (unsigned long)(time_ms - GPS_GetLastFixTick()));
+    printf("COMM  tx:%lu drop:%lu | rx_ok:%lu crc:%lu len:%lu type:%lu tail:%lu tmo:%lu ovr:%lu uart:%lu peak:%lu\r\n",
+           (unsigned long)st.tx_frames, (unsigned long)st.tx_frame_drop,
+           (unsigned long)st.rx_ok, (unsigned long)st.rx_crc_err, (unsigned long)st.rx_len_err,
+           (unsigned long)st.rx_type_err, (unsigned long)st.rx_tail_err,
+           (unsigned long)st.rx_timeout, (unsigned long)st.rx_overrun,
+           (unsigned long)st.rx_uart_err, (unsigned long)st.rx_ring_peak);
+    printf("ERR   uart1:%lu uart5:%lu uart6:%lu  dbg_drop:%lu\r\n",
+           (unsigned long)g_uart1_err, (unsigned long)g_uart5_err,
+           (unsigned long)g_uart6_err, (unsigned long)UART_GetDbgDropCount());
+    printf("--------------------------------------\r\n");
+}
+
+/**
+ * @brief  性能与栈水位打印（步骤 7 的观测入口）
+ */
+void Debug_PrintPerf(void)
+{
+    uint32_t expect_us = (uint32_t)(CTRL_TICK_MS * 1000u);
+
+    printf("TICK  measured:%luns (%lums)  expect:%luns  ticks:%lu\r\n",
+           (unsigned long)Timer_GetMeasuredTickNs(),
+           (unsigned long)Timer_GetMeasuredTickMs(),
+           (unsigned long)(expect_us * 1000u),
+           (unsigned long)Timer_GetMeasuredTickCount());
+    printf("ISR   TIM6:%lu/%luus  TIM4:%luus  U2:%luus  U1:%luus  U5:%luus  U6:%luus\r\n",
+           (unsigned long)Perf_CyclesToUs(Perf_GetIsrLastCycles(PERF_ID_TIM6)),
+           (unsigned long)Perf_CyclesToUs(Perf_GetIsrMaxCycles(PERF_ID_TIM6)),
+           (unsigned long)Perf_CyclesToUs(Perf_GetIsrMaxCycles(PERF_ID_TIM4)),
+           (unsigned long)Perf_CyclesToUs(Perf_GetIsrMaxCycles(PERF_ID_USART2)),
+           (unsigned long)Perf_CyclesToUs(Perf_GetIsrMaxCycles(PERF_ID_USART1)),
+           (unsigned long)Perf_CyclesToUs(Perf_GetIsrMaxCycles(PERF_ID_UART5)),
+           (unsigned long)Perf_CyclesToUs(Perf_GetIsrMaxCycles(PERF_ID_USART6)));
+    printf("ISR   overrun TIM6:%lu TIM4:%lu U2:%lu\r\n",
+           (unsigned long)Perf_GetIsrOverrunCount(PERF_ID_TIM6),
+           (unsigned long)Perf_GetIsrOverrunCount(PERF_ID_TIM4),
+           (unsigned long)Perf_GetIsrOverrunCount(PERF_ID_USART2));
+    printf("STACK used:%lu / %lu bytes (free:%lu, at_risk:%d)\r\n",
+           (unsigned long)Perf_StackUsedBytes(), (unsigned long)Perf_StackSizeBytes(),
+           (unsigned long)Perf_StackFreeBytes(), (int)Perf_StackIsAtRisk());
+    printf("WDG   enabled:%d  reset_reason:%s\r\n",
+           (int)Watchdog_IsEnabled(), FaultLog_ResetReasonToString(FaultLog_GetResetReason()));
+    printf("--------------------------------------\r\n");
 }
 
 void Funcation(void)
 {
 #if OPEN_LOOP_TEST
-    // ===== 开环测试模式 =====
-    // 电机以固定 PWM 和方向转动，用于验证接线、编码器方向。
-    // 观察串口打印的编码器数值：若电机正转时数值增大，则方向正确。
+    // ===== 开环测试模式（仅限台架标定）=====
+    // 注意：该模式会跳过整个安全监督器，禁止在装车/带负载情况下使用。
+    // 看门狗仍然运行，所以这里必须继续喂狗。
     Motor_SetDirection(&motor_left, OPEN_LOOP_DIR);
     Motor_SetDirection(&motor_right, OPEN_LOOP_DIR);
     Motor_SetPWM(&motor_left, OPEN_LOOP_PWM);
     Motor_SetPWM(&motor_right, OPEN_LOOP_PWM);
 
+    printf("[WARN] OPEN_LOOP_TEST=1: safety supervisor bypassed!\n");
+
     while (1)
     {
         Motor_UpdateEncoder(&motor_left);
         Motor_UpdateEncoder(&motor_right);
+        Console_Task();              // 至少保留一个立即停车的通道
         printf("L:%ld  R:%ld\r\n", (long)motor_left.encoder_count, (long)motor_right.encoder_count);
+        Watchdog_LoopPass();         // 保持看门狗
         delay_ms(500);
     }
 #else
-    // ===== PID 闭环模式 =====
+    uint32_t last_report = 0;
+
     while (1)
     {
-        static uint32_t last_report = 0;   // 调试打印节拍（time_ms 已改为单调递增，不再清零）
-        uint16_t dist_left = 0;
-        uint16_t dist_center = 0;
-        uint16_t dist_right = 0;
+        uint32_t t0 = PERF_ISR_ENTER();
 
-        // 统一采样最新值（IMU/超声波），保证上报与打印的是一致快照
-        Ultrasonic_Update();   // HC-SR04 轮询调度（触发/中值滤波/超时）
+        // 1) 通信：每次迭代都抽一次，保证 DMA 缓冲不会溢出；
+        //    解析出的下行帧在本函数内交给安全监督器
+        Comm_Poll();
+
+        // 2) 传感器（全部是非阻塞状态机，最坏执行时间是常量级）
+        Ultrasonic_Update();
         ReadIMU();
-        ReadUltrasonic(&dist_left, &dist_center, &dist_right);
+        GPS_Process();
 
-        // RDK X5 通信：100Hz 上行 + 下行速度目标（含 500ms 失联停车保护）
-        Comm_Task(dist_left, dist_center, dist_right);
+        // 3) 控制台与上报
+        Console_Task();
+        Comm_Task();
 
-        // GPS：解析到新定位帧(GGA)时上报（模块约 1Hz）
-        if (GPS_Process())
+        // 4) 周期状态打印（500ms）；printf 已改为非阻塞，不会拖住控制保护
+        if ((uint32_t)(time_ms - last_report) >= (500u / CTRL_TICK_MS))
         {
-            GPS_Data_t *g = GPS_GetData();
-            printf("GPS   fix:%d sat:%d  lat:%.6f  lon:%.6f  alt:%.1fm\r\n",
-                   g->fix, g->sat_num, g->latitude, g->longitude, g->altitude);
-        }
-
-        // 状态上报：每 500ms 一组（time_ms 每 10ms +1）
-        if ((time_ms - last_report) >= 50u)
-        {
-            uint32_t tx_f = 0, tx_d = 0, rx_ok = 0, rx_err = 0;
             last_report = time_ms;
-            Comm_GetStats(&tx_f, &tx_d, &rx_ok, &rx_err);
-
-            printf("IMU   Yaw:%.2f   Pitch:%.2f   Roll:%.2f\r\n",
-                   imu.yaw, imu.pitch, imu.roll);
-            printf("ENC   L:%ld   R:%ld\r\n",
-                   (long)motor_left.encoder_count, (long)motor_right.encoder_count);
-            printf("US    Left:%dcm  Center:%dcm  Right:%dcm\r\n",
-                   dist_left, dist_center, dist_right);
-            printf("X5    link:%d  targetL:%ld  targetR:%ld (counts/s)\r\n",
-                   (int)Comm_IsLinkAlive(), (long)comm_target_left, (long)comm_target_right);
-            printf("COMM  tx:%lu drop:%lu rx_ok:%lu rx_err:%lu\r\n",
-                   (unsigned long)tx_f, (unsigned long)tx_d,
-                   (unsigned long)rx_ok, (unsigned long)rx_err);
-            printf("--------------------------------------\r\n");
+            Debug_PrintStatus();
         }
 
-        delay_ms(1);  // 空余休眠防跑满 CPU；上报频率由上方 time_ms 节拍决定
+        // 5) 看门狗：只有主循环正常跑完一轮才喂狗。
+        //    主循环卡死、或 TIM6 节拍停止（内部会检测），都会导致喂狗停止。
+        Watchdog_LoopPass();
+
+        PERF_ISR_EXIT(PERF_ID_MAINLOOP, t0);
+
+        delay_ms(1);   // 空余休眠防跑满 CPU；实际节拍由 TIM6 决定
     }
 #endif
 }

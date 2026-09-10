@@ -41,6 +41,8 @@
 Stack_Size      EQU     0x00000400
 
                 AREA    STACK, NOINIT, READWRITE, ALIGN=3
+; __StackBottom 为栈底（低地址），供 C 侧栈水位测量使用
+__StackBottom
 Stack_Mem       SPACE   Stack_Size
 __initial_sp
 
@@ -406,9 +408,13 @@ FPU_IRQHandler
 ;*******************************************************************************
 ; User Stack and Heap initialization
 ;*******************************************************************************
+; 栈边界符号无条件导出：C 侧 Perf_StackFill() 需要栈顶/栈底来量化栈水位，
+; 这与是否使用 microlib 无关（原来的 __initial_sp 只在 __MICROLIB 下才导出）。
+                 EXPORT  __initial_sp
+                 EXPORT  __StackBottom
+
                  IF      :DEF:__MICROLIB
                 
-                 EXPORT  __initial_sp
                  EXPORT  __heap_base
                  EXPORT  __heap_limit
                 

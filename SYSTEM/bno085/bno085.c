@@ -1,4 +1,5 @@
 #include "bno085.h"
+#include "timer_config.h"   // time_ms
 #include <string.h>
 
 // ---------- 硬件配置 ----------
@@ -29,24 +30,42 @@ typedef enum {
 static ParserState_t state = STATE_IDLE;
 static uint8_t rx_buf[RVC_FRAME_LEN];
 static uint8_t rx_index = 0;
-static uint8_t pkt_ready = 0;
-static BNO085_Data_t latest_data;
+
+// ---- 双缓冲发布 ----
+// 写入侧（ISR）只写非活动槽，写完再翻转 s_pub_active；
+// 读取侧（主循环）只读自己看到的那一个槽，因此永远不会读到撕裂的结构体。
+static BNO085_Data_t      s_pub[2];
+static volatile uint8_t   s_pub_active   = 0;
+static volatile uint32_t  s_frame_count  = 0;   // 成功发布次数（同时充当序号）
+static volatile uint32_t  s_last_tick    = 0;   // 最近发布时的系统节拍
+static volatile uint32_t  s_crc_err      = 0;
+static volatile uint32_t  s_resync       = 0;
+static volatile uint32_t  s_zero_frames  = 0;
+static uint32_t           s_zero_streak  = 0;   // 连续全零帧
+static uint32_t           s_consumed_seq = 0;   // 上层已读到的序号
+
+// 连续多少个全零帧判定为模块异常（不再发布，交给数据年龄告警）
+#define BNO085_ZERO_FRAME_LIMIT  50u
 
 // ---------- 解析 RVC 帧（欧拉角 int16） ----------
 // buf: AA AA + 16 数据 + 校验；返回 1 表示校验通过并已更新角度
 static uint8_t parse_rvc_frame(uint8_t* buf, BNO085_Data_t* data) {
     uint8_t i, sum = 0;
+    int16_t yaw16, pit16, rol16;
+
     if (buf[0] != PKT_HEAD1 || buf[1] != PKT_HEAD2)
         return 0;
     // 校验：AA AA 之后 16 字节求和(低字节) == 末字节
     for (i = 2; i < RVC_FRAME_LEN - 1; i++) sum += buf[i];
-    if (sum != buf[RVC_FRAME_LEN - 1])
+    if (sum != buf[RVC_FRAME_LEN - 1]) {
+        s_crc_err++;
         return 0;
+    }
 
     // 6×int16 小端，从帧偏移 3 开始（偏移 2 为序号）；yaw/pitch/roll 单位 0.01°
-    int16_t yaw16 = (int16_t)(buf[3] | (buf[4] << 8));
-    int16_t pit16 = (int16_t)(buf[5] | (buf[6] << 8));
-    int16_t rol16 = (int16_t)(buf[7] | (buf[8] << 8));
+    yaw16 = (int16_t)(buf[3] | (buf[4] << 8));
+    pit16 = (int16_t)(buf[5] | (buf[6] << 8));
+    rol16 = (int16_t)(buf[7] | (buf[8] << 8));
 
     data->yaw   = (float)yaw16 * 0.01f;
     data->pitch = (float)pit16 * 0.01f;
@@ -54,6 +73,18 @@ static uint8_t parse_rvc_frame(uint8_t* buf, BNO085_Data_t* data) {
     data->qx = data->qy = data->qz = 0.0f;   // RVC 帧不提供四元数
     data->qw = 1.0f;
     data->data_ready = 1;
+
+    // 全零帧：模块刚上电/未初始化时常见，连续出现则不再发布，
+    // 让上层的“数据年龄”机制把它当成失效，而不是拿零姿态当真值
+    if (yaw16 == 0 && pit16 == 0 && rol16 == 0) {
+        s_zero_frames++;
+        if (s_zero_streak < 0xFFFFFFFFu) s_zero_streak++;
+        if (s_zero_streak >= BNO085_ZERO_FRAME_LIMIT) {
+            return 0;
+        }
+    } else {
+        s_zero_streak = 0;
+    }
     return 1;
 }
 
@@ -113,8 +144,16 @@ void BNO085_Init(void) {
     USART5_Init();
     state = STATE_IDLE;
     rx_index = 0;
-    pkt_ready = 0;
-    memset(&latest_data, 0, sizeof(BNO085_Data_t));
+    s_pub_active   = 0;
+    s_frame_count  = 0;
+    s_last_tick    = 0;
+    s_crc_err      = 0;
+    s_resync       = 0;
+    s_zero_frames  = 0;
+    s_zero_streak  = 0;
+    s_consumed_seq = 0;
+    memset(&s_pub[0], 0, sizeof(BNO085_Data_t));
+    memset(&s_pub[1], 0, sizeof(BNO085_Data_t));
 }
 
 // 在串口中断中调用此函数处理接收到的字节
@@ -129,7 +168,10 @@ void BNO085_ProcessByte(uint8_t byte) {
                 rx_index = 2;
                 rx_buf[0] = PKT_HEAD1;
                 rx_buf[1] = PKT_HEAD2;
+            } else if (byte == PKT_HEAD1) {
+                state = STATE_GOT_HEAD1;      // AA AA 连发，继续保持
             } else {
+                s_resync++;
                 state = STATE_IDLE;
             }
             break;
@@ -137,13 +179,21 @@ void BNO085_ProcessByte(uint8_t byte) {
             if (rx_index < RVC_FRAME_LEN)
                 rx_buf[rx_index++] = byte;
             if (rx_index >= RVC_FRAME_LEN) {
-                // 收满一帧：校验并解析
-                if (parse_rvc_frame(rx_buf, &latest_data))
-                    pkt_ready = 1;
+                // 收满一帧：解析到【非活动槽】，成功后再翻转发布
+                uint8_t nxt = (uint8_t)(s_pub_active ^ 1u);
+                if (parse_rvc_frame(rx_buf, &s_pub[nxt])) {
+                    s_pub_active = nxt;      // 一次性发布（字节写是原子的）
+                    s_frame_count++;
+                    s_last_tick = time_ms;
+                } else {
+                    s_resync++;
+                }
                 state = STATE_IDLE;
+                rx_index = 0;
             }
             break;
         default:
+            s_resync++;
             state = STATE_IDLE;
             break;
     }
@@ -153,13 +203,34 @@ void BNO085_ProcessByte(uint8_t byte) {
 
 // ---------- 获取数据 ----------
 uint8_t BNO085_GetData(BNO085_Data_t* data) {
-    if (pkt_ready) {
-        memcpy(data, &latest_data, sizeof(BNO085_Data_t));
-        pkt_ready = 0;
-        latest_data.data_ready = 0;
-        return 1;
-    }
-    return 0;
+    uint8_t idx;
+    uint32_t seq;
+
+    if (data == 0) return 0;
+
+    seq = s_frame_count;
+    if (seq == 0u || seq == s_consumed_seq) return 0;   // 没有新数据
+    s_consumed_seq = seq;
+
+    // 只读“读到的那个槽”：即使 ISR 在拷贝期间翻转了 active，
+    // 它写的也是另一个槽，本次拷贝依然自洽
+    idx = s_pub_active;
+    memcpy(data, &s_pub[idx], sizeof(BNO085_Data_t));
+    return 1;
+}
+
+uint32_t BNO085_GetLastTick(void) {
+    return s_last_tick;
+}
+
+uint32_t BNO085_GetFrameCount(void) {
+    return s_frame_count;
+}
+
+void BNO085_GetStats(uint32_t *crc_err, uint32_t *resync, uint32_t *zero_frames) {
+    if (crc_err)     *crc_err     = s_crc_err;
+    if (resync)      *resync      = s_resync;
+    if (zero_frames) *zero_frames = s_zero_frames;
 }
 
 // 更新（如果使用轮询方式可忽略，但保留）

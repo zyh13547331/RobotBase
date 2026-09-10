@@ -103,6 +103,17 @@ void Timer_Encoder_Init(TIM_TypeDef* TIMx, GPIO_TypeDef* GPIOx, uint16_t pin_ch1
     TIM_Cmd(TIMx, ENABLE);
 }
 
+// ===== 系统控制定时器（TIM6）=====
+// 分两段，避免"定时器已开始跑、电机句柄/PID 还没初始化"的窗口期：
+//   Timer_System_Init()  只写时基寄存器 + 开时钟。此时 CNT 未启动、中断未开、NVIC 未开。
+//   Timer_System_Start() 清 UIF -> 开更新中断 -> 开 NVIC -> 启动计数。
+//            必须在电机句柄、PID、安全状态全部初始化完成之后调用。
+
+static volatile uint32_t s_tick_last_cyc   = 0;
+static volatile uint32_t s_tick_cycles     = 0;   // 最近一次中断间隔（HCLK 周期数）
+static volatile uint32_t s_tick_count      = 0;
+static volatile uint8_t  s_tick_have_prev  = 0;
+
 void Timer_System_Init(void) {
     SYS_TIM_CLK_EN();
 
@@ -112,6 +123,17 @@ void Timer_System_Init(void) {
     TIM_BaseStruct.TIM_ClockDivision = TIM_CKD_DIV1;
     TIM_BaseStruct.TIM_CounterMode = TIM_CounterMode_Up;
     TIM_TimeBaseInit(SYS_TIM, &TIM_BaseStruct);
+
+    // TIM_TimeBaseInit 会立即产生一次更新事件并把 UIF 置位。
+    // 这里先清干净，但此时中断尚未使能，不会进 ISR。
+    TIM_ClearITPendingBit(SYS_TIM, TIM_IT_Update);
+    TIM_SetCounter(SYS_TIM, 0);
+    // 注意：不在这里 TIM_Cmd，也不开中断/NVIC
+}
+
+void Timer_System_Start(void) {
+    // 再次清 UIF：从 Init 到现在可能有时间流逝导致 UIF 又被置位
+    TIM_ClearITPendingBit(SYS_TIM, TIM_IT_Update);
 
     TIM_ITConfig(SYS_TIM, TIM_IT_Update, ENABLE);
 
@@ -123,5 +145,43 @@ void Timer_System_Init(void) {
     NVIC_InitStruct.NVIC_IRQChannelCmd = ENABLE;
     NVIC_Init(&NVIC_InitStruct);
 
+    // 先清计数再启动，保证第一拍是完整的 CTRL_TICK_MS
+    TIM_SetCounter(SYS_TIM, 0);
     TIM_Cmd(SYS_TIM, ENABLE);
+}
+
+// 由 TIM6 ISR 每拍调用（放在 ISR 入口最前面），用 DWT 周期计数实测中断间隔。
+// 这是"用示波器量周期"的等价手段：期望值 = SystemCoreClock * CTRL_DT_S。
+void Timer_TickHook(void) {
+    uint32_t now;
+    if ((DWT->CTRL & DWT_CTRL_CYCCNTENA_Msk) == 0u) return;   // DWT 未使能则跳过
+
+    now = DWT->CYCCNT;
+    s_tick_count++;
+    if (s_tick_have_prev) {
+        s_tick_cycles = now - s_tick_last_cyc;
+    }
+    s_tick_last_cyc  = now;
+    s_tick_have_prev = 1;
+}
+
+uint32_t Timer_GetMeasuredTickCount(void) {
+    return s_tick_count;
+}
+
+// 实测 TIM6 中断间隔(ms)。0 表示还没测到（DWT 未使能或只进过一次中断）
+uint32_t Timer_GetMeasuredTickMs(void) {
+    uint32_t cyc = s_tick_cycles;
+    uint32_t hz  = SystemCoreClock;
+    if (cyc == 0u || hz == 0u) return 0u;
+    // cyc / (hz/1000) = ms；先除以 1000 再算，避免 32 位溢出
+    return cyc / (hz / 1000u);
+}
+
+// 实测 TIM6 中断间隔(ns)
+uint32_t Timer_GetMeasuredTickNs(void) {
+    uint32_t cyc = s_tick_cycles;
+    uint32_t mhz = SystemCoreClock / 1000000u;
+    if (cyc == 0u || mhz == 0u) return 0u;
+    return (cyc * 1000u) / mhz;
 }
