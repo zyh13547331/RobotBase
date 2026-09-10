@@ -7,7 +7,13 @@ Motor_HandleTypeDef motor_left, motor_right;
 PID_HandleTypeDef pid_left, pid_right;
 static BNO085_Data_t imu;
 
-uint32_t time_ms = 0; // 系统运行时间（10毫秒）
+volatile uint32_t time_ms = 0; // 系统节拍（TIM6 每 10ms +1，单调递增，通信时间戳用）
+
+// ===== RDK X5 通信 =====
+static Comm_UpData_t   comm_up;    // 上行帧装配缓存
+// 速度目标（counts/s）：主循环写入、TIM6 中断读取。int32 写入在 ARM 上是原子的
+volatile int32_t comm_target_left  = 0;
+volatile int32_t comm_target_right = 0;
 
 void Init(void)
 {
@@ -23,6 +29,7 @@ void Init(void)
     Ultrasonic_Init(); // 初始化 HC-SR04（TIM4 输入捕获测距）
     BNO085_Init();     // 初始化 BNO085 姿态传感器（串口 + 中断）
     GPS_Init(9600);    // 初始化 GPS（USART6，波特率按模块实际调整）
+    Comm_Init();       // 初始化 RDK X5 通信（USART2, 115200，双向二进制帧）
 
     // 2. 填充电机句柄（参数来自 timer_config.h 的宏）
     motor_left.pwm_tim = PWM_TIM;
@@ -142,6 +149,16 @@ void Motor_Control_Update(void)
     motor_left.last_encoder_count = motor_left.encoder_count;
     motor_right.last_encoder_count = motor_right.encoder_count;
 
+    // 轮速（转/秒）——供通信层换算 mm/s 上报
+    motor_left.speed_rps  = speed_l / (float)WHEEL_COUNTS_PER_REV;
+    motor_right.speed_rps = speed_r / (float)WHEEL_COUNTS_PER_REV;
+
+#if COMM_USE_X5_TARGETS
+    // 速度目标由 RDK X5 下行帧给定；失联/未使能时 comm_target_* 被主循环置 0（停车）
+    pid_left.setpoint  = (float)comm_target_left;
+    pid_right.setpoint = (float)comm_target_right;
+#endif
+
     // 2. 单轮驱动（含 PID 计算 + 滞回换向 + PWM 输出）
     DriveMotor(&motor_left, &pid_left, speed_l, &dir_l);
     DriveMotor(&motor_right, &pid_right, speed_r, &dir_r);
@@ -171,6 +188,96 @@ static uint8_t ReadIMU(void)
     return BNO085_GetData(&imu);
 }
 
+/**
+ * @brief  RDK X5 通信任务（主循环调用，内部按 100Hz 节流）
+ *         - 上行：IMU/轮速/超声波/GPS 打成一帧，附序号、时间戳、超声波数据年龄
+ *         - 下行：解析指令转成 PID 目标；链路超时(500ms) 则强制目标清零（停车）
+ * @param  us_left/us_center/us_right  当前三路超声波测距(cm)，0xFFFF=无效
+ */
+static void Comm_Task(uint16_t us_left, uint16_t us_center, uint16_t us_right)
+{
+    static uint32_t last_tick = 0;                     // 上次发送的系统节拍
+    static uint32_t us_round_last[US_COUNT] = {0};     // 上次看到的超声波轮次
+    static uint32_t us_stamp[US_COUNT] = {0};          // 该轮次对应的时刻(tick)
+    Comm_DownData_t cmd;
+    GPS_Data_t *gps;
+    uint8_t  i;
+    uint32_t age;
+
+    // 每个 10ms 系统节拍发一帧（100Hz），与 TIM6 控制环同拍
+    if (time_ms == last_tick) return;
+    last_tick = time_ms;
+
+    // ---- 超声波数据年龄：轮次变化 => 有新数据 ----
+    for (i = 0; i < US_COUNT; i++)
+    {
+        uint32_t r = Ultrasonic_GetRoundCount(i);
+        if (r != us_round_last[i])
+        {
+            us_round_last[i] = r;
+            us_stamp[i] = time_ms;
+        }
+    }
+    age = 0;
+    for (i = 0; i < US_COUNT; i++)
+    {
+        uint32_t a = time_ms - us_stamp[i];
+        if (a > age) age = a;                          // 取最旧一路
+    }
+
+    // ---- 装配上行帧 ----
+    comm_up.t_ms        = (uint16_t)(time_ms * 10u);   // tick(10ms) -> ms
+    comm_up.speed_left  = (int32_t)(motor_left.speed_rps  * COMM_WHEEL_CIRC_MM);
+    comm_up.speed_right = (int32_t)(motor_right.speed_rps * COMM_WHEEL_CIRC_MM);
+    comm_up.yaw         = (int16_t)(imu.yaw   * 100.0f);   // 度 -> 0.01°
+    comm_up.pitch       = (int16_t)(imu.pitch * 100.0f);
+    comm_up.roll        = (int16_t)(imu.roll  * 100.0f);
+    comm_up.us_left     = us_left;
+    comm_up.us_center   = us_center;
+    comm_up.us_right    = us_right;
+    comm_up.us_age      = (age > 254u) ? 0xFFu : (uint8_t)age;   // 单位 10ms，0xFF=从未更新
+
+    gps = GPS_GetData();
+    if (gps != 0 && gps->data_valid)
+    {
+        comm_up.gps_fix   = gps->fix;
+        comm_up.gps_sat   = gps->sat_num;
+        comm_up.longitude = gps->longitude;
+        comm_up.latitude  = gps->latitude;
+        comm_up.altitude  = gps->altitude;
+    }
+    else
+    {
+        comm_up.gps_fix   = 0;
+        comm_up.gps_sat   = 0;
+        comm_up.longitude = 0.0f;
+        comm_up.latitude  = 0.0f;
+        comm_up.altitude  = 0.0f;
+    }
+
+    Comm_SendUp(&comm_up);          // 非阻塞：整帧入环形缓冲，TX 中断发出
+
+    // ---- 应用下行指令 ----
+    if (Comm_GetDown(&cmd))
+    {
+        if ((cmd.flags & 0x01) != 0 && Comm_IsLinkAlive())
+        {
+            comm_target_left  = (int32_t)COMM_MMPS_TO_COUNTS(cmd.target_left);
+            comm_target_right = (int32_t)COMM_MMPS_TO_COUNTS(cmd.target_right);
+        }
+        else
+        {
+            comm_target_left  = 0;      // 急停/未使能
+            comm_target_right = 0;
+        }
+    }
+    else if (!Comm_IsLinkAlive())
+    {
+        comm_target_left  = 0;          // 链路超时：停车保命
+        comm_target_right = 0;
+    }
+}
+
 void Funcation(void)
 {
 #if OPEN_LOOP_TEST
@@ -193,14 +300,18 @@ void Funcation(void)
     // ===== PID 闭环模式 =====
     while (1)
     {
+        static uint32_t last_report = 0;   // 调试打印节拍（time_ms 已改为单调递增，不再清零）
         uint16_t dist_left = 0;
         uint16_t dist_center = 0;
         uint16_t dist_right = 0;
 
-        // 统一采样最新值（IMU/超声波），保证打印的是一致快照
+        // 统一采样最新值（IMU/超声波），保证上报与打印的是一致快照
         Ultrasonic_Update();   // HC-SR04 轮询调度（触发/中值滤波/超时）
         ReadIMU();
         ReadUltrasonic(&dist_left, &dist_center, &dist_right);
+
+        // RDK X5 通信：100Hz 上行 + 下行速度目标（含 500ms 失联停车保护）
+        Comm_Task(dist_left, dist_center, dist_right);
 
         // GPS：解析到新定位帧(GGA)时上报（模块约 1Hz）
         if (GPS_Process())
@@ -210,17 +321,25 @@ void Funcation(void)
                    g->fix, g->sat_num, g->latitude, g->longitude, g->altitude);
         }
 
-        // 状态上报：约每 500ms 一组（time_ms 每 10ms +1，>=50 => 500ms），分行显示更清晰
-        if (time_ms >= 50)
+        // 状态上报：每 500ms 一组（time_ms 每 10ms +1）
+        if ((time_ms - last_report) >= 50u)
         {
+            uint32_t tx_f = 0, tx_d = 0, rx_ok = 0, rx_err = 0;
+            last_report = time_ms;
+            Comm_GetStats(&tx_f, &tx_d, &rx_ok, &rx_err);
+
             printf("IMU   Yaw:%.2f   Pitch:%.2f   Roll:%.2f\r\n",
                    imu.yaw, imu.pitch, imu.roll);
             printf("ENC   L:%ld   R:%ld\r\n",
                    (long)motor_left.encoder_count, (long)motor_right.encoder_count);
             printf("US    Left:%dcm  Center:%dcm  Right:%dcm\r\n",
                    dist_left, dist_center, dist_right);
+            printf("X5    link:%d  targetL:%ld  targetR:%ld (counts/s)\r\n",
+                   (int)Comm_IsLinkAlive(), (long)comm_target_left, (long)comm_target_right);
+            printf("COMM  tx:%lu drop:%lu rx_ok:%lu rx_err:%lu\r\n",
+                   (unsigned long)tx_f, (unsigned long)tx_d,
+                   (unsigned long)rx_ok, (unsigned long)rx_err);
             printf("--------------------------------------\r\n");
-            time_ms = 0;
         }
 
         delay_ms(1);  // 空余休眠防跑满 CPU；上报频率由上方 time_ms 节拍决定

@@ -9,11 +9,12 @@
 #include "bno085.h"       // BNO085 姿态传感器模块
 #include "delay.h"
 #include "gps.h"
+#include "comm.h"          // RDK X5 二进制通信（USART2）
 
 // ========== 对外暴露的变量 ==========
 extern Motor_HandleTypeDef motor_left, motor_right;
 extern PID_HandleTypeDef pid_left, pid_right;
-extern uint32_t time_ms;  // 系统运行时间（毫秒）
+extern volatile uint32_t time_ms;  // 系统节拍（TIM6 中断每 10ms +1，单调递增）
 
 // ========== 核心函数 ==========
 void Init(void);              // 所有硬件初始化

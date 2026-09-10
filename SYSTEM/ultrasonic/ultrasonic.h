@@ -48,6 +48,7 @@
 void Ultrasonic_Init(void);
 void Ultrasonic_Update(void);                    // 主循环周期调用（约 1~10ms）
 uint16_t Ultrasonic_GetDistance(uint8_t index);  // 返回 cm；0xFFFF=无效/超量程
+uint32_t Ultrasonic_GetRoundCount(uint8_t index); // 已完成测量轮数（判断数据新鲜度）
 void Ultrasonic_TimerIRQ(void);                  // TIM4 捕获中断入口（由 stm32f4xx_it.c 转发）
 
 #endif

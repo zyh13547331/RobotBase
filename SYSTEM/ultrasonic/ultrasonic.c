@@ -20,6 +20,7 @@ typedef struct {
     uint8_t  sample_count;
     uint16_t distance_cm;           // 最新滤波输出
     uint8_t  data_valid;
+    uint32_t round_count;           // 已完成的测量轮数（供上层判断数据新鲜度）
 } US_Handle_t;
 
 static US_Handle_t us_handles[US_COUNT];
@@ -27,9 +28,9 @@ static uint8_t current_index = 0;
 static uint8_t initialized = 0;
 
 // ====== 每路硬件映射（0=左 1=中 2=右） ======
-static const GPIO_TypeDef* trig_port[US_COUNT] = { TRIG_LEFT_PORT, TRIG_CENTER_PORT, TRIG_RIGHT_PORT };
+static GPIO_TypeDef* const trig_port[US_COUNT] = { TRIG_LEFT_PORT, TRIG_CENTER_PORT, TRIG_RIGHT_PORT };
 static const uint16_t      trig_pin [US_COUNT] = { TRIG_LEFT_PIN, TRIG_CENTER_PIN, TRIG_RIGHT_PIN };
-static const GPIO_TypeDef* echo_port[US_COUNT] = { ECHO_LEFT_PORT, ECHO_CENTER_PORT, ECHO_RIGHT_PORT };
+static GPIO_TypeDef* const echo_port[US_COUNT] = { ECHO_LEFT_PORT, ECHO_CENTER_PORT, ECHO_RIGHT_PORT };
 static const uint16_t      echo_pin [US_COUNT] = { ECHO_LEFT_PIN, ECHO_CENTER_PIN, ECHO_RIGHT_PIN };
 static const uint16_t      echo_ch  [US_COUNT] = { ECHO_LEFT_CHANNEL, ECHO_CENTER_CHANNEL, ECHO_RIGHT_CHANNEL };
 static const uint16_t      echo_it  [US_COUNT] = { TIM_IT_CC1, TIM_IT_CC2, TIM_IT_CC3 };
@@ -202,6 +203,7 @@ void Ultrasonic_Update(void) {
         h->distance_cm = b;
         h->data_valid = (b != 0xFFFF);
         h->sample_count = 0;
+        h->round_count++;
         current_index = (uint8_t)((current_index + 1) % US_COUNT);
     }
 }
@@ -210,6 +212,13 @@ uint16_t Ultrasonic_GetDistance(uint8_t index) {
     if (index >= US_COUNT || !initialized) return 0xFFFF;
     if (!us_handles[index].data_valid) return 0xFFFF;
     return us_handles[index].distance_cm;
+}
+
+// 该路已完成的测量轮数。轮数不再变化 => 数据已陈旧；
+// 通信层用它换算 us_age（距上次新数据的时长）。
+uint32_t Ultrasonic_GetRoundCount(uint8_t index) {
+    if (index >= US_COUNT) return 0;
+    return us_handles[index].round_count;
 }
 
 // ====== TIM4 捕获中断（由 stm32f4xx_it.c 的 TIM4_IRQHandler 转发） ======

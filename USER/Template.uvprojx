@@ -336,7 +336,7 @@
               <MiscControls></MiscControls>
               <Define>STM32F40_41xxx,USE_STDPERIPH_DRIVER</Define>
               <Undefine></Undefine>
-              <IncludePath>..\CORE;..\SYSTEM\delay;..\SYSTEM\sys;..\SYSTEM\usart;..\USER;..\FWLIB\inc;..\SYSTEM\time;..\SYSTEM\wheel;..\SYSTEM\ultrasonic;..\SYSTEM\bno085;..\SYSTEM\gps</IncludePath>
+              <IncludePath>..\CORE;..\SYSTEM\delay;..\SYSTEM\sys;..\SYSTEM\usart;..\USER;..\FWLIB\inc;..\SYSTEM\time;..\SYSTEM\wheel;..\SYSTEM\ultrasonic;..\SYSTEM\bno085;..\SYSTEM\gps;..\SYSTEM\comm</IncludePath>
             </VariousControls>
           </Cads>
           <Aads>
@@ -639,6 +639,11 @@
               <FileName>gps.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\SYSTEM\gps\gps.c</FilePath>
+            </File>
+            <File>
+              <FileName>comm.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\SYSTEM\comm\comm.c</FilePath>
             </File>
           </Files>
         </Group>

@@ -208,7 +208,8 @@ void USART1_IRQHandler(void)
 
 /**
   * @brief  HC-SR04 超声波改为 TIM4 输入捕获（见下方 TIM4_IRQHandler）。
-  *         USART2/3/UART4 已释放，待 RDX X5 等新外设接入后再配置对应中断。
+  *         原三路超声波串口(USART2/USART3/UART4)已释放；
+  *         其中 USART2 已改作 RDK X5 双向通信（见 USART2_IRQHandler）。
   * @param  None
   * @retval None
   */
@@ -261,8 +262,13 @@ void USART6_IRQHandler(void) {
 }
 
 /**
-  * @}
+  * @brief  This function handles USART2 global interrupt request.
+  *         RDK通信串口接收中断。
+  * @param  None
+  * @retval None
   */
-
+void USART2_IRQHandler(void) {
+    Comm_IRQHandler();   // RDK X5 通信：RXNE 收字节 + TXE 非阻塞发送（环形缓冲）
+}
 
 /************************ (C) COPYRIGHT STMicroelectronics *****END OF FILE****/
