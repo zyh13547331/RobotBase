@@ -78,6 +78,21 @@ typedef enum {
 #define CHASSIS_US_STALE_TICKS      (CHASSIS_US_STALE_MS / CTRL_TICK_MS)
 #define CHASSIS_US_REQUIRE          1       // 1 = 采样停滞判为 SENSOR_FAULT 并禁止运动
 
+// ---- 超声"全体无回波"判定（与上面的"采样停滞"是两件事）----
+//   采样停滞   = 轮次计数不推进：驱动/定时器死了
+//   全体无回波 = 轮次正常推进，但三路都拿不到有效距离：
+//                Echo 线脱落、探头损坏、被遮挡失效……
+// 原实现只有前者。后者完全无法判定 —— 因为"超时无回波"也算完成一轮，
+// 所以拔掉三路 Echo 后轮次照常推进、us_stale 恒为 0，车会带着零避障
+// 能力正常运行（验收清单 2.10 期望的 SENSOR_FAULT 实际永远不会出现）。
+//
+// 取舍：开阔场地上三路都收不到回波在物理上是可能的（HC-SR04 量程 4m），
+// 因此阈值取得较长（3s），并且只要任何一路恢复有效距离就立刻清零。
+// 若你的实际场地确实会出现长时间三路无回波，把下面的开关改成 0。
+#define CHASSIS_US_BLIND_REQUIRE    1
+#define CHASSIS_US_BLIND_MS         3000u
+#define CHASSIS_US_BLIND_TICKS      (CHASSIS_US_BLIND_MS / CTRL_TICK_MS)
+
 // ---- IMU ----
 // 底盘速度闭环本身不依赖姿态，姿态只上报；默认不因 IMU 过期而禁止运动，
 // 但会在 flags 里报出来供上位机决策。
@@ -92,6 +107,7 @@ typedef struct {
     uint16_t us_min_cm;
     uint8_t  link_alive;
     uint8_t  cmd_ticks_left;
+    uint8_t  us_blind;              // 1 = 三路超声持续无有效回波（本拍判定结果）
     uint32_t estop_count;
     uint32_t obstacle_count;
     uint32_t link_lost_count;

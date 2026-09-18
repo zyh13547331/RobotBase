@@ -68,6 +68,12 @@
 #define COMM_FLAG_CLEAR_FAULT   0x04    // 清除锁存故障（需链路有效 + 序号递增）
 #define COMM_FLAG_ESTOP_LATCH   0x08    // 请求急停锁存（可持续到 CLEAR_ESTOP）
 
+// 锁存/清除类请求位：这些是"一次性状态请求"，不是连续量。
+// 传输层把同一个轮询窗口内出现过的这些位做累积，避免后到的普通帧
+// 覆盖掉先到的急停/清除请求（丢一次急停锁存是不安全方向）。
+// 速度目标不属于此类，仍然"最新覆盖"即可。
+#define COMM_FLAG_STICKY_MASK   (COMM_FLAG_CLEAR_ESTOP | COMM_FLAG_CLEAR_FAULT | COMM_FLAG_ESTOP_LATCH)
+
 // ---- 命令有效期（tick = 10ms）----
 #define COMM_DEFAULT_CMD_TTL_TICKS  20u     // 200ms
 #define COMM_MIN_CMD_TTL_TICKS      5u      // 50ms

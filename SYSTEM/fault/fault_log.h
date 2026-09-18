@@ -59,6 +59,13 @@ void          FaultLog_ClearFault(void);
 const char*   FaultLog_CodeToString(FaultCode_t code);
 const char*   FaultLog_ResetReasonToString(ResetReason_t r);
 
+// ---- 主循环停滞诊断 ----
+// 与 FaultLog_Record 分离：不用 (pc,lr,cfsr) 现场字段承载时长，
+// 也不会覆盖已记录的严重故障（详见 fault_log.c 注释）。
+void     FaultLog_NoteLoopStall(uint32_t elapsed_ms);
+uint32_t FaultLog_GetLoopStallCount(void);
+uint32_t FaultLog_GetLoopStallMaxMs(void);
+
 // ---- 看门狗 ----
 void    Watchdog_Init(void);
 void    Watchdog_Refresh(void);

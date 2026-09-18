@@ -33,6 +33,10 @@ static uint32_t      s_boot_count   = 0;
 static ResetReason_t s_reset_reason = RESET_REASON_UNKNOWN;
 static uint8_t       s_wdg_enabled  = 0;
 
+// 主循环停滞诊断（独立于 FaultLog_Record，原因见 FaultLog_NoteLoopStall 注释）
+static uint32_t      s_loop_stall_count  = 0;
+static uint32_t      s_loop_stall_max_ms = 0;
+
 // ---------------- 后备域访问 ----------------
 static void BKP_Write(uint16_t reg, uint32_t val) {
     RTC_WriteBackupRegister(reg, val);
@@ -117,6 +121,25 @@ void FaultLog_ClearFault(void) {
     BKP_Write(BKP_LAST_CFSR,  0u);
 }
 
+// 主循环停滞记录。刻意不走 FaultLog_Record 的 (pc,lr,cfsr) 现场字段，原因：
+//   1) 停滞是"性能事件"，把时长塞进 PC 字段会让 FaultLog_GetLastPC()
+//      返回一个时长，污染真正的异常现场分析；
+//   2) 它绝不能覆盖已记录的严重故障。否则后备寄存器里 HardFault/IWDG 等
+//      真实原因会被冲成 LOOP_STALL，而 LOOP_STALL 不在 fault_is_blocking()
+//      里 —— 下次上电读到的故障不再锁存，"故障后禁止自动恢复运动"被绕过。
+// 时长与次数改用独立计数暴露（见 FaultLog_GetLoopStall*）。
+void FaultLog_NoteLoopStall(uint32_t elapsed_ms) {
+    if (s_loop_stall_count < 0xFFFFFFFFu) s_loop_stall_count++;
+    if (elapsed_ms > s_loop_stall_max_ms) s_loop_stall_max_ms = elapsed_ms;
+
+    if (s_last_fault == FAULT_NONE || s_last_fault == FAULT_LOOP_STALL) {
+        FaultLog_Record(FAULT_LOOP_STALL, 0u, 0u, 0u);
+    }
+}
+
+uint32_t FaultLog_GetLoopStallCount(void) { return s_loop_stall_count; }
+uint32_t FaultLog_GetLoopStallMaxMs(void) { return s_loop_stall_max_ms; }
+
 FaultCode_t   FaultLog_GetLastFault(void)      { return s_last_fault; }
 uint32_t      FaultLog_GetLastPC(void)         { return s_last_pc; }
 uint32_t      FaultLog_GetLastLR(void)         { return s_last_lr; }
@@ -158,9 +181,12 @@ void Watchdog_Init(void) {
 #if IWDG_ENABLE
     // 注意：IWDG 一旦使能就无法关闭
     IWDG_WriteAccessCmd(IWDG_WriteAccess_Enable);
-    // 32kHz/64 = 500Hz；reload 500 -> 标称 1s
+    // 32kHz/64 = 500Hz，每格 2ms；reload = 500 * IWDG_TIMEOUT_MS / 1000
+    // !! 必须先乘后除 !! 写成 (32000/64/1000)*IWDG_TIMEOUT_MS 会被整数截断成 0
+    //    （32000/64 = 500；500/1000 = 0），RLR=0 时超时只有约 2ms，
+    //    正常主循环都会被反复复位。
     IWDG_SetPrescaler(IWDG_Prescaler_64);
-    IWDG_SetReload((uint16_t)((32000u / 64u / 1000u) * IWDG_TIMEOUT_MS));   // = 500
+    IWDG_SetReload((uint16_t)((32000u / 64u) * IWDG_TIMEOUT_MS / 1000u));   // = 500 -> 标称 1s
     IWDG_ReloadCounter();
     IWDG_Enable();
     s_wdg_enabled = 1;
@@ -193,14 +219,14 @@ void Watchdog_LoopPass(void) {
         // 连续多轮迭代期间控制节拍完全没有推进 => TIM6 中断已死
         same_tick_cnt++;
         if (same_tick_cnt > WATCHDOG_STALL_LIMIT) {
-            FaultLog_Record(FAULT_LOOP_STALL, 0u, 0u, 0u);
+            FaultLog_NoteLoopStall(0u);
             return;                         // 故意不喂狗，交给 IWDG 复位
         }
     } else {
         // 单次迭代跨过的节拍数过多 => 本轮耗时异常（阻塞式等待等）
         uint32_t elapsed_ticks = now - last_tick;
         if (elapsed_ticks > (WATCHDOG_MAX_LOOP_MS / CTRL_TICK_MS)) {
-            FaultLog_Record(FAULT_LOOP_STALL, elapsed_ticks * CTRL_TICK_MS, 0u, 0u);
+            FaultLog_NoteLoopStall(elapsed_ticks * CTRL_TICK_MS);
         }
         same_tick_cnt = 0;
         last_tick = now;

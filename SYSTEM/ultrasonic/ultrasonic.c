@@ -86,21 +86,41 @@ static void US_GPIO_Init(void) {
 }
 
 // ====== 捕获通道工具 ======
+// TIM_ICInit 内部对 TIM4->CCER 做"读-改-写"（清本通道 CCxP 位再置新极性），
+// 而 CCER 是三路共用的。本函数会被两个上下文调用：
+//   主循环 Ultrasonic_Update -> US_ArmRising -> 这里
+//   TIM4 捕获中断 Ultrasonic_TimerIRQ -> 这里
+// 不加临界区时，主循环改 CH1 极性期间被 ISR 抢占改 CH2，后写的会丢掉前者的位，
+// 导致某一路以错误极性武装 -> 漏捕获/错边沿 -> 距离数据抖动或整路无效。
+// 超声是"近障碍停车"的唯一输入，所以这里必须互斥。
 static void US_SetPolarity(uint8_t idx, uint16_t polarity) {
     TIM_ICInitTypeDef ic;
+    uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+
     ic.TIM_Channel = echo_ch[idx];
     ic.TIM_ICPolarity = polarity;
     ic.TIM_ICSelection = TIM_ICSelection_DirectTI;
     ic.TIM_ICPrescaler = TIM_ICPSC_DIV1;
     ic.TIM_ICFilter = 8;                 // 输入滤波，抗毛刺
     TIM_ICInit(US_TIM, &ic);
+
+    if (!primask) __enable_irq();
 }
 
 // 每轮测量开始前调用：重新武装为“等待上升沿”，并清掉可能残留的捕获标志
+// 整个"改状态 + 改极性 + 清标志"序列必须原子：否则 ISR 可能在本序列中间
+// 处理一次残留捕获，把 edge_state 置 1、极性改成 Falling，随后这里再改回
+// Rising，造成"状态与硬件极性不一致"，下一次下降沿会被当成上升沿。
 static void US_ArmRising(uint8_t idx) {
+    uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+
     us_handles[idx].edge_state = 0;
     US_SetPolarity(idx, TIM_ICPolarity_Rising);
     TIM_ClearITPendingBit(US_TIM, echo_it[idx]);
+
+    if (!primask) __enable_irq();
 }
 
 static uint32_t US_GetCapture(uint8_t idx) {

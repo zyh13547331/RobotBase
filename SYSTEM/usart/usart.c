@@ -85,11 +85,23 @@ void UART_DbgIRQHandler(void)
 // 取出一条完整控制台命令行（USART_RX_STA 的 bit15 表示收到 '\n'）
 uint8_t UART_GetConsoleLine(char *buf, uint16_t len)
 {
-    uint16_t sta = USART_RX_STA;
+    uint16_t sta;
     uint16_t n;
+    uint32_t primask;
 
     if (buf == 0 || len == 0u) return 0u;
-    if ((sta & 0x8000u) == 0u) return 0u;       // 还没收完整行
+
+    // 必须与 USART1 接收中断互斥：
+    //   - 不加保护时 memcpy 期间到达的字节会被最后的 USART_RX_STA = 0 一起丢掉；
+    //   - 也可能读到"半新半旧"的撕裂行。
+    primask = __get_PRIMASK();
+    __disable_irq();
+
+    sta = USART_RX_STA;
+    if ((sta & 0x8000u) == 0u) {                // 还没收完整行
+        if (!primask) __enable_irq();
+        return 0u;
+    }
 
     n = (uint16_t)(sta & 0x3FFFu);
     if (n > (uint16_t)(len - 1u)) n = (uint16_t)(len - 1u);
@@ -97,6 +109,8 @@ uint8_t UART_GetConsoleLine(char *buf, uint16_t len)
     memcpy(buf, USART_RX_BUF, n);
     buf[n] = '\0';
     USART_RX_STA = 0;
+
+    if (!primask) __enable_irq();
     return 1u;
 }
 

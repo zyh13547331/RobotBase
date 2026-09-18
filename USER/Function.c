@@ -381,9 +381,9 @@ void Debug_PrintStatus(void)
     g = GPS_GetData();
     imu_age = time_ms - BNO085_GetLastTick();
 
-    printf("STATE %s  flags:0x%02X  link:%d  cmd_left:%d  us_min:%dcm\r\n",
+    printf("STATE %s  flags:0x%02X  link:%d  cmd_left:%d  us_min:%dcm  us_blind:%d\r\n",
            Chassis_StateToString(Chassis_GetState()), Chassis_GetFlags(),
-           (int)cs.link_alive, (int)cs.cmd_ticks_left, (int)cs.us_min_cm);
+           (int)cs.link_alive, (int)cs.cmd_ticks_left, (int)cs.us_min_cm, (int)cs.us_blind);
     printf("SET   spL:%ld  spR:%ld (counts/s)  measL:%.0f  measR:%.0f\r\n",
            (long)Chassis_GetSetpointLeft(), (long)Chassis_GetSetpointRight(),
            (double)Wheel_GetSpeed(&wheel_left), (double)Wheel_GetSpeed(&wheel_right));
@@ -442,6 +442,9 @@ void Debug_PrintPerf(void)
            (unsigned long)Perf_StackFreeBytes(), (int)Perf_StackIsAtRisk());
     printf("WDG   enabled:%d  reset_reason:%s\r\n",
            (int)Watchdog_IsEnabled(), FaultLog_ResetReasonToString(FaultLog_GetResetReason()));
+    printf("LOOP  stall_cnt:%lu  stall_max:%lums\r\n",
+           (unsigned long)FaultLog_GetLoopStallCount(),
+           (unsigned long)FaultLog_GetLoopStallMaxMs());
     printf("--------------------------------------\r\n");
 }
 

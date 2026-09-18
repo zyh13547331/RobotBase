@@ -88,7 +88,12 @@ void Wheel_Update(WheelCtrl_t *w, float setpoint) {
         // 断功率 -> 方向脚归零 -> 静默，本拍不再输出 PWM
         Motor_StopPWM(w->motor);
         Motor_SetDirection(w->motor, 0);
-        w->dir_state = 0;
+        // 记录【新的方向意图】，而不是写成 0。
+        // 写成 0 会让下一次进入本函数时 want(±1) 永远 != dir_state(0)，
+        // 于是反复走进本分支、反复 Motor_StopPWM + PID_Reset 后 return，
+        // 下面"第 6 步"的 SetDirection/SetPWM 永远不可达 —— 电机拿不到任何 PWM。
+        // 正确语义：先记下目标方向，静默期结束后由第 6 步按该方向输出。
+        w->dir_state = want;
         w->dir_lock  = MOTOR_DIR_DEADTIME_TICKS;
         // 换向必须清积分：否则旧的积分残留会让输出立刻压在反向
         PID_Reset(w->pid);
@@ -109,9 +114,18 @@ void Wheel_Update(WheelCtrl_t *w, float setpoint) {
 
     // 仅当电机确实静止（还没转起来）时才用最小 PWM 强制启动；
     // 一旦转起来就跟随 PID 输出，可平滑降到低值以匹配目标速度。
+    //
+    // 但必须同时要求"确实存在速度需求"：否则 setpoint=0、车轮已停稳时
+    // out≈0，这里会把 mag 抬到 MOTOR_MIN_PWM，让车在"目标速度为 0"的
+    // 情况下持续爬行，并把 PID 推向反向而形成爬行/反向振荡。
+    // 这正是验收清单 2.11 要消除的"目标置零 ≠ 安全停车"缺陷：
+    // 没有速度需求时输出必须为 0，方向意图也交给上面的换向分支处理。
     {
-        float spd_abs = (w->speed < 0.0f) ? -w->speed : w->speed;
-        if (spd_abs < MOTOR_SPEED_EPS && mag < MOTOR_MIN_PWM) {
+        float spd_abs = (w->speed  < 0.0f) ? -w->speed  : w->speed;
+        float sp_abs  = (setpoint  < 0.0f) ? -setpoint  : setpoint;
+        if (sp_abs  >= MOTOR_SPEED_EPS &&
+            spd_abs <  MOTOR_SPEED_EPS &&
+            mag     <  (int32_t)MOTOR_MIN_PWM) {
             mag = MOTOR_MIN_PWM;
         }
     }

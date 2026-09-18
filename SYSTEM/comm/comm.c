@@ -26,6 +26,8 @@ static volatile uint16_t s_rx_tail = 0;   // 消费者(主循环)
 static CommRx_t       s_rx;
 static Comm_DownCmd_t s_down;
 static volatile uint8_t  s_down_ready     = 0;
+// 同一轮询窗口内累积的锁存/清除请求位（见 comm_protocol.h COMM_FLAG_STICKY_MASK）
+static uint8_t           s_down_sticky    = 0;
 static volatile uint32_t s_last_down_tick = 0;
 static volatile uint32_t s_last_byte_tick = 0;
 static volatile uint32_t s_rx_ring_peak   = 0;
@@ -42,8 +44,15 @@ static uint16_t s_up_seq = 0;
 #define COMM_RX_DMA_STREAM   DMA1_Stream5
 #define COMM_RX_DMA_CHANNEL  DMA_Channel_4
 
-// DMA -> 软件环（IDLE 中断与主循环都会调用）
-static void comm_dma_drain(void) {
+// DMA -> 软件环。调用点有两处：USART2 的 IDLE 中断（主路径）与主循环
+// Comm_Poll（兜底，防止主循环慢/DMA 连续无空闲时丢字节）。
+//
+// 必须互斥：s_dma_last_pos / s_rx_head 是"单生产者"语义，
+// 如果主循环正在搬运时被 IDLE 中断打断再进一次，两个上下文会从同一个
+// 旧位置重复搬运同一批字节，且 ISR 先提交 pos、主循环再用较旧的 pos
+// 覆盖回去（s_dma_last_pos 倒退），下一次 count 会算出接近整圈的长度，
+// 把大量重复/错位字节灌进协议解析器。
+static void comm_dma_drain_locked(void) {
     uint16_t ndtr;
     uint16_t pos;
     uint16_t count;
@@ -73,6 +82,16 @@ static void comm_dma_drain(void) {
     s_dma_last_pos = pos;
 }
 
+// 互斥包装：正常情况 count 只有几个字节（微秒级）；
+// 即使出现最大 511 字节的极端情况，临界区也在几十微秒量级，
+// 远小于 10ms 控制周期，不会影响 TIM6 安全拍的抖动。
+static void comm_dma_drain(void) {
+    uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    comm_dma_drain_locked();
+    if (!primask) __enable_irq();
+}
+
 // ========== USART2 初始化 ==========
 void Comm_Init(void) {
     GPIO_InitTypeDef GPIO_InitStruct;
@@ -87,6 +106,7 @@ void Comm_Init(void) {
     s_rx_tail = 0;
     s_dma_last_pos   = 0;
     s_down_ready     = 0;
+    s_down_sticky    = 0;
     s_last_down_tick = 0;
     s_last_byte_tick = 0;
     s_rx_ring_peak   = 0;
@@ -208,6 +228,8 @@ void Comm_Poll(void) {
 
         if (CommRx_Push(&s_rx, b, &s_down)) {
             s_down_ready     = 1u;
+            // 累积锁存/清除请求：s_down 会被后一帧覆盖，但这些位不能丢
+            s_down_sticky   |= (uint8_t)(s_down.flags & (uint8_t)COMM_FLAG_STICKY_MASK);
             s_last_down_tick = now;
         }
         s_last_byte_tick = now;
@@ -228,7 +250,14 @@ void Comm_Poll(void) {
 uint8_t Comm_GetDown(Comm_DownCmd_t *cmd) {
     if (cmd == 0) return 0u;
     if (!s_down_ready) return 0u;
+
     *cmd = s_down;
+    // 把窗口内累积过的锁存/清除请求并进来，再清累积。
+    // 这样即使窗口内先到 ESTOP_LATCH、后到普通 ENABLE 帧，
+    // 急停请求也不会被覆盖丢失。
+    cmd->flags |= s_down_sticky;
+    s_down_sticky = 0u;
+
     s_down_ready = 0u;
     return 1u;
 }

@@ -45,6 +45,9 @@ static uint16_t s_us_stop_cnt  = 0;
 static uint16_t s_us_clear_cnt = 0;
 static uint8_t  s_obstacle     = 0;
 
+// 三路超声连续无有效回波的拍数（见 chassis.h CHASSIS_US_BLIND_*）
+static uint16_t s_us_blind_cnt = 0;
+
 static Chassis_Stats_t s_stats;
 
 // ============================================================
@@ -102,6 +105,7 @@ void Chassis_Init(WheelCtrl_t *left, WheelCtrl_t *right) {
     s_us_stop_cnt  = 0;
     s_us_clear_cnt = 0;
     s_obstacle     = 0;
+    s_us_blind_cnt = 0;
     s_estop_latched = 0;
     s_fault_latched = 0;
     s_fault_code    = (uint8_t)FAULT_NONE;
@@ -138,6 +142,7 @@ void Chassis_Update(void) {
     uint16_t us_min = 0xFFFFu;
     uint8_t  us_valid = 0;
     uint8_t  us_stale;
+    uint8_t  us_blind;
     uint8_t  imu_stale;
     uint8_t  link_alive;
     uint8_t  cmd_in_force;
@@ -164,6 +169,22 @@ void Chassis_Update(void) {
     us_stale  = ((now - newest_round_tick) > (uint32_t)CHASSIS_US_STALE_TICKS) ? 1u : 0u;
     imu_stale = ((now - BNO085_GetLastTick())   > (uint32_t)CHASSIS_IMU_STALE_TICKS) ? 1u : 0u;
 
+    // ---- 2b. 超声"全体无回波"判定 ----
+    // 只有轮次推进（us_stale=0）却三路都拿不到有效距离时才累积；
+    // 任一路恢复有效距离立即清零。与 us_stale 互补：
+    //   us_stale 覆盖"驱动/定时器死了"，us_blind 覆盖"能采样但看不见"。
+#if CHASSIS_US_BLIND_REQUIRE
+    if (us_valid) {
+        s_us_blind_cnt = 0;
+    } else if (s_us_blind_cnt < 0xFFFFu) {
+        s_us_blind_cnt++;
+    }
+    us_blind = (s_us_blind_cnt >= (uint16_t)CHASSIS_US_BLIND_TICKS) ? 1u : 0u;
+#else
+    s_us_blind_cnt = 0;
+    us_blind = 0u;
+#endif
+
     // ---- 3. 链路与命令有效期 ----
     link_alive = (s_link_ever_ok && (cmd_age <= (uint32_t)CHASSIS_LINK_TIMEOUT_TICKS)) ? 1u : 0u;
     if (s_have_cmd && (cmd_age < (uint32_t)s_cmd.ttl_ticks)) {
@@ -174,7 +195,8 @@ void Chassis_Update(void) {
 
     // ---- 4. 近障碍判定（去抖 + 迟滞）----
     // 无回波(0xFFFF)视为"范围内无障碍"，这与 HC-SR04 的物理行为一致；
-    // 传感器真正的失效由"采样轮次停滞"来判定（见 us_stale）。
+    // 传感器失效分两类，分别由 us_stale 与 us_blind 判定（见步骤 2/2b）：
+    //   采样停滞 = 驱动/定时器死了；全体无回波 = 能采样但三路都看不见。
 #if CHASSIS_US_LIMIT_ENABLE
     if (us_valid && us_min <= (uint16_t)CHASSIS_US_STOP_CM) {
         if (s_us_stop_cnt < 0xFFFFu) s_us_stop_cnt++;
@@ -201,6 +223,8 @@ void Chassis_Update(void) {
         st = CHASSIS_OBSTACLE;
     } else if (us_stale && CHASSIS_US_REQUIRE) {
         st = CHASSIS_SENSOR_FAULT;
+    } else if (us_blind && CHASSIS_US_BLIND_REQUIRE) {
+        st = CHASSIS_SENSOR_FAULT;      // 能采样但三路全无有效距离
     } else if (imu_stale && CHASSIS_IMU_REQUIRE) {
         st = CHASSIS_SENSOR_FAULT;
     } else if (!s_link_ever_ok) {
@@ -285,6 +309,7 @@ void Chassis_Update(void) {
     s_stats.flags          = flags;
     s_stats.us_min_cm      = us_min;
     s_stats.link_alive     = link_alive;
+    s_stats.us_blind       = us_blind;
     s_stats.cmd_ticks_left = (cmd_age < (uint32_t)s_cmd.ttl_ticks)
                            ? (uint8_t)((uint32_t)s_cmd.ttl_ticks - cmd_age) : 0u;
 }
@@ -328,6 +353,7 @@ void Chassis_OnDownlink(const Comm_DownCmd_t *cmd) {
     uint16_t ttl;
     int32_t  l;
     int32_t  r;
+    uint8_t  clear_fault_log = 0u;      // RTC 后备寄存器写较慢，放到临界区外执行
 
     if (cmd == 0) return;
 
@@ -353,7 +379,9 @@ void Chassis_OnDownlink(const Comm_DownCmd_t *cmd) {
         if ((cmd->flags & COMM_FLAG_CLEAR_FAULT) != 0u) {
             s_fault_latched = 0u;
             s_fault_code    = (uint8_t)FAULT_NONE;
-            FaultLog_ClearFault();
+            // 只置标志：FaultLog_ClearFault() 要写 4 个 RTC 后备寄存器，
+            // 在关中断区间里做会把 100Hz 控制拍与 USART TXE 的最坏延迟拉长。
+            clear_fault_log = 1u;
         }
         // 锁存类命令
         if ((cmd->flags & COMM_FLAG_ESTOP_LATCH) != 0u) {
@@ -376,7 +404,9 @@ void Chassis_OnDownlink(const Comm_DownCmd_t *cmd) {
         ttl = (cmd->ttl_10ms != 0u) ? (uint16_t)cmd->ttl_10ms : (uint16_t)COMM_DEFAULT_CMD_TTL_TICKS;
         if (ttl < (uint16_t)COMM_MIN_CMD_TTL_TICKS) ttl = (uint16_t)COMM_MIN_CMD_TTL_TICKS;
         if (ttl > (uint16_t)COMM_MAX_CMD_TTL_TICKS) ttl = (uint16_t)COMM_MAX_CMD_TTL_TICKS;
-        s_cmd.cmd.ttl_10ms = (uint8_t)cmd->ttl_10ms;
+        // 快照里存"实际生效"的有效期，与 ttl_ticks 保持一致；
+        // 原来存的是未裁剪的原始值，两个字段会互相矛盾。
+        s_cmd.cmd.ttl_10ms = (uint8_t)ttl;
         s_cmd.ttl_ticks    = ttl;
 
         if (s_state != CHASSIS_RUN && (cmd->flags & COMM_FLAG_ENABLE) != 0u) {
@@ -386,6 +416,11 @@ void Chassis_OnDownlink(const Comm_DownCmd_t *cmd) {
 
     if (!primask) {
         __enable_irq();
+    }
+
+    // 中断已恢复：此时再做较慢的 RTC 后备寄存器写，不拖长临界区
+    if (clear_fault_log) {
+        FaultLog_ClearFault();
     }
 }
 
