@@ -44,14 +44,10 @@ static uint16_t s_up_seq = 0;
 #define COMM_RX_DMA_STREAM   DMA1_Stream5
 #define COMM_RX_DMA_CHANNEL  DMA_Channel_4
 
-// DMA -> 软件环。调用点有两处：USART2 的 IDLE 中断（主路径）与主循环
-// Comm_Poll（兜底，防止主循环慢/DMA 连续无空闲时丢字节）。
-//
-// 必须互斥：s_dma_last_pos / s_rx_head 是"单生产者"语义，
-// 如果主循环正在搬运时被 IDLE 中断打断再进一次，两个上下文会从同一个
-// 旧位置重复搬运同一批字节，且 ISR 先提交 pos、主循环再用较旧的 pos
-// 覆盖回去（s_dma_last_pos 倒退），下一次 count 会算出接近整圈的长度，
-// 把大量重复/错位字节灌进协议解析器。
+// DMA -> 软件环。调用点两处：USART2 IDLE 中断（主路径）与主循环 Comm_Poll（兜底）。
+// 必须互斥：s_dma_last_pos / s_rx_head 为"单生产者"语义，若主循环搬运时被
+// IDLE 中断打断，两个上下文会从同一旧位置重复搬运，并可能使 s_dma_last_pos 倒退，
+// 下次算出接近整圈的长度，导致大量重复字节进入解析器。
 static void comm_dma_drain_locked(void) {
     uint16_t ndtr;
     uint16_t pos;
@@ -71,8 +67,7 @@ static void comm_dma_drain_locked(void) {
         uint8_t  b    = s_dma_buf[p];
         uint16_t next = (uint16_t)((s_rx_head + 1u) & COMM_RX_RING_MASK);
         if (next == s_rx_tail) {
-            // 软件环满：丢弃并计数。
-            // 后果是上行下行可能不连续，但链路超时会兜底进入安全状态。
+            // 软件环满：丢弃并计数；链路超时会兜底进入安全状态
             s_stat_rx_overrun++;
             continue;
         }
@@ -82,9 +77,8 @@ static void comm_dma_drain_locked(void) {
     s_dma_last_pos = pos;
 }
 
-// 互斥包装：正常情况 count 只有几个字节（微秒级）；
-// 即使出现最大 511 字节的极端情况，临界区也在几十微秒量级，
-// 远小于 10ms 控制周期，不会影响 TIM6 安全拍的抖动。
+// 互斥包装：常规仅几字节（微秒级），最坏 511 字节也在几十微秒量级，
+// 远小于 10ms 控制周期。
 static void comm_dma_drain(void) {
     uint32_t primask = __get_PRIMASK();
     __disable_irq();
@@ -189,16 +183,15 @@ void Comm_SendUp(Comm_UpPayload_t *data) {
     len = Comm_EncodeUp(data, frame, (uint16_t)sizeof(frame));
     if (len == 0u) return;
 
-    // 1) 一次性检查能否容下【整帧】：容不下就整帧丢弃
-    //    旧实现按字节丢弃，会导致“半帧上线 + 帧数照加”，上位机只能靠超时恢复
+    // 1) 一次性检查剩余空间能否容下整帧，容不下则整帧丢弃（避免半帧上线）
     free_bytes = (uint16_t)((s_tx_tail + COMM_TX_RING_SIZE - s_tx_head - 1u) & COMM_TX_RING_MASK);
     if (free_bytes < len) {
         s_stat_tx_frame_drop++;
         return;
     }
 
-    // 2) 先写入但【不移动 head】：中断侧此刻看到的仍是旧 head，
-    //    因此不可能发出一帧的前半部分
+    // 2) 先写入但不提交 head：中断侧看到的仍是旧 head，
+    //    因此不会发出半帧
     head = s_tx_head;
     for (i = 0; i < len; i++) {
         s_tx_buf[head] = frame[i];

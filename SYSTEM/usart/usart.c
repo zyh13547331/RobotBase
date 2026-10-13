@@ -26,13 +26,10 @@ void _sys_exit(int x)
 }
 //重定义fputc函数
 // ============================================================
-//  调试串口(USART1)发送改为【环形缓冲 + TXE 中断，非阻塞】
+//  调试串口(USART1)发送：环形缓冲 + TXE 中断（非阻塞）
 //
-//  为什么必须改：
-//    原来的 fputc 是 while((USART1->SR&0X40)==0); 死等硬件。
-//    主循环里的 GPS/状态打印一旦碰上这个循环，整个主循环就会被拖住，
-//    而 TIM6 控制中断仍在跑 —— 失联/急停保护全部靠主循环喂标志时就会失效。
-//    现在 printf 只做内存拷贝，发送交给中断，主循环执行时间有界。
+//  fputc 只做内存拷贝，发送交给中断。若改为死等 TXE，主循环中的
+//  GPS/状态打印会阻塞整个主循环（而 TIM6 控制中断仍在运行）。
 // ============================================================
 #define DBG_TX_RING_SIZE    1024u               // 必须是 2 的幂
 #define DBG_TX_RING_MASK    (DBG_TX_RING_SIZE - 1u)
@@ -91,9 +88,8 @@ uint8_t UART_GetConsoleLine(char *buf, uint16_t len)
 
     if (buf == 0 || len == 0u) return 0u;
 
-    // 必须与 USART1 接收中断互斥：
-    //   - 不加保护时 memcpy 期间到达的字节会被最后的 USART_RX_STA = 0 一起丢掉；
-    //   - 也可能读到"半新半旧"的撕裂行。
+    // 必须与 USART1 接收中断互斥：否则 memcpy 期间到达的字节会被随后的
+    // USART_RX_STA = 0 丢掉，也可能读到半新半旧的撕裂行。
     primask = __get_PRIMASK();
     __disable_irq();
 
@@ -132,8 +128,7 @@ void UART_ClearErrors(USART_TypeDef *USARTx, volatile uint32_t *err_count)
 
     if (err_count != 0) (*err_count)++;
 
-    // 清标志序列：读 SR 之后读 DR。这里只在确实发生错误时才读 DR，
-    // 避免把正常接收的字节“偷”掉。
+    // 清标志序列：读 SR 后读 DR。仅在确实出错时读 DR，避免把正常字节取走
     (void)USARTx->SR;
     (void)USARTx->DR;
 }

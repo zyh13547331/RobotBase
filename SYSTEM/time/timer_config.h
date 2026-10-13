@@ -8,19 +8,19 @@
 // ===== 控制模式开关 =====
 // 1: 开环测试模式（固定 PWM 转动/手动标定）
 // 0: PID 闭环模式（TIM6 中断执行 PID 闭环控制）
-#define OPEN_LOOP_TEST      0
+#define OPEN_LOOP_TEST      1
 
 // 开环测试参数
-#define OPEN_LOOP_PWM       300     // 开环测试 PWM 占空比 (0~PWM_TIM_ARR)
+#define OPEN_LOOP_PWM       300    // 开环测试 PWM 占空比 (0~PWM_TIM_ARR)
 #define OPEN_LOOP_DIR       1       // 1: 正转, -1: 反转
 
-// ===== 控制周期：全工程唯一真值（改这里即可）=====
+// ===== 控制周期（全工程唯一真值）=====
 // 时钟推导（F407, HSE=8MHz, PLL_M=8, PLL_N=336, PLL_P=2）：
 //   SYSCLK = HCLK = 168MHz,  APB1 = HCLK/4 = 42MHz,  APB2 = HCLK/2 = 84MHz
 //   APBx 分频 != 1 时定时器时钟 = APBxClk x2：
 //     TIM1(PWM) / TIM4(超声) 时钟 = 168MHz
 //     TIM2/TIM3(编码器) / TIM6(系统) 时钟 = 84MHz
-// !! 注意 !! 早期版本把 TIM6 时钟误当成 168MHz，PSC=16800 实际得到 20ms 而非 10ms。
+//  注：TIM6 时钟为 84MHz，不是 168MHz（早期 PSC=16800 实际得到 20ms）
 #define CTRL_TICK_MS        10u                     // 控制/上报周期 (ms) = 100Hz
 #define CTRL_DT_S           (0.001f * (float)CTRL_TICK_MS)
 #define CTRL_TICK_HZ        (1000u / CTRL_TICK_MS)
@@ -33,12 +33,12 @@
 // 32 位读写是原子的，可直接在中断/主循环同时访问。
 extern volatile uint32_t time_ms;
 
-// ===== PWM 定时器（左右轮已整合到同一个 TIM1，同频同源）=====
+// ===== PWM 定时器（左右轮共用 TIM1，同频同源）=====
 // 左轮 PWM: TIM1_CH1 -> PA8
-// 右轮 PWM: TIM1_CH2 -> PE11  （原 TIM4_CH1->PD12 已废弃，接线需改到 PE11）
-// 实际 PWM 频率 = 168MHz / (PSC+1) / (ARR+1) = 167.8kHz
-// TODO(硬件待确认)：该频率是否在驱动器允许范围内，需按驱动器数据手册与温升实测确认；
-//                  若需降低，改 ARR(如 4199 -> 40kHz)后必须重新标定 PID 输出量程。
+// 右轮 PWM: TIM1_CH2 -> PE11
+// PWM 频率 = 168MHz / (PSC+1) / (ARR+1) = 167.8kHz
+// TODO(硬件待确认)：该频率是否在驱动器允许范围内，需查驱动器手册并测温升；
+//   若需降低，改 ARR（如 4199 -> 40kHz）后必须重新标定 PID 输出量程。
 #define PWM_TIM             TIM1                    // 左右轮 PWM 定时器
 #define PWM_TIM_CLK_EN()    RCC_APB2PeriphClockCmd(RCC_APB2Periph_TIM1, ENABLE)
 #define PWM_TIM_ARR         1000                    // 自动重装载值，决定 PWM 频率
@@ -57,23 +57,37 @@ extern volatile uint32_t time_ms;
 #define PWM_RIGHT_CH2_PIN   GPIO_Pin_11             // 右轮 PWM 引脚 (TIM1_CH2 = PE11)
 #define PWM_RIGHT_CH2_SRC   GPIO_PinSource11        // 右轮 PWM 引脚源
 
-// 2. 左轮编码器定时器 (建议 TIM2)
-#define ENC_LEFT_TIM        TIM2
-#define ENC_LEFT_CLK_EN()   RCC_APB1PeriphClockCmd(RCC_APB1Periph_TIM2, ENABLE)
-#define ENC_LEFT_PORT       GPIOA
-#define ENC_LEFT_PIN_CH1    GPIO_Pin_0   // TIM2_CH1 (PA0)
-#define ENC_LEFT_PIN_CH2    GPIO_Pin_1   // TIM2_CH2 (PA1)
-#define ENC_LEFT_AF         GPIO_AF_TIM2
+// 2. 左轮编码器定时器（物理左轮编码器实际接在 TIM3 / PB4-PB5）
+#define ENC_LEFT_TIM        TIM3
+#define ENC_LEFT_CLK_EN()   RCC_APB1PeriphClockCmd(RCC_APB1Periph_TIM3, ENABLE)
+#define ENC_LEFT_PORT       GPIOB
+#define ENC_LEFT_PIN_CH1    GPIO_Pin_4   // TIM3_CH1 (PB4)
+#define ENC_LEFT_PIN_CH2    GPIO_Pin_5   // TIM3_CH2 (PB5)
+#define ENC_LEFT_AF         GPIO_AF_TIM3
 
-// 3. 右轮编码器定时器 (建议 TIM3)
-#define ENC_RIGHT_TIM       TIM3
-#define ENC_RIGHT_CLK_EN()  RCC_APB1PeriphClockCmd(RCC_APB1Periph_TIM3, ENABLE)
-#define ENC_RIGHT_PORT      GPIOB
-#define ENC_RIGHT_PIN_CH1   GPIO_Pin_4   // TIM3_CH1 (PB4)
-#define ENC_RIGHT_PIN_CH2   GPIO_Pin_5   // TIM3_CH2 (PB5)
-#define ENC_RIGHT_AF        GPIO_AF_TIM3
+// 3. 右轮编码器定时器（物理右轮编码器实际接在 TIM2 / PA0-PA1）
+#define ENC_RIGHT_TIM       TIM2
+#define ENC_RIGHT_CLK_EN()  RCC_APB1PeriphClockCmd(RCC_APB1Periph_TIM2, ENABLE)
+#define ENC_RIGHT_PORT      GPIOA
+#define ENC_RIGHT_PIN_CH1   GPIO_Pin_0   // TIM2_CH1 (PA0)
+#define ENC_RIGHT_PIN_CH2   GPIO_Pin_1   // TIM2_CH2 (PA1)
+#define ENC_RIGHT_AF        GPIO_AF_TIM2
 
-// 4. 系统定时器（CTRL_TICK_MS 中断）建议 TIM6 或 TIM7
+// ===== 编码器计数方向（左右独立取值，需实测确定）=====
+// 约定：正 PWM + 正方向 = 车体前进 = 编码器计数递增。
+// 任一侧违反此约定即形成正反馈（误差恒为负、PID 顶到满量程）。
+// 实现：TI12 模式下将 CH1 捕获极性取反（Rising -> Falling）即反转计数方向；
+//   必须只反相一路，两路都反相等于没反相。
+// 判定（开环，固定 PWM）：给正 PWM + 正方向，则
+//   轮朝前转 且 计数递增  -> 填 0
+//   轮朝前转 但 计数递减  -> 填 1（A/B 相序反）
+//   轮朝后转 且 计数递增  -> 电机 dir1/dir2 接反，需对调该轮 DIR 引脚宏
+// 注：INVERT 描述的是“该 TIM 通道 + 所接编码器”需要的极性，故左右轮接线互换后
+//     这两个值不变，跟着物理轮子走。
+#define ENC_LEFT_INVERT     1
+#define ENC_RIGHT_INVERT    0
+
+// 4. 系统定时器（CTRL_TICK_MS 中断）
 #define SYS_TIM             TIM6
 #define SYS_TIM_CLK_EN()    RCC_APB1PeriphClockCmd(RCC_APB1Periph_TIM6, ENABLE)
 #define SYS_TIM_IRQn        TIM6_DAC_IRQn
@@ -95,8 +109,11 @@ typedef char timer_cfg_psc_range_ok[((TIM6_INPUT_HZ / SYS_TIM_TICK_HZ) <= 65536u
 
 void Timer_PWM_Init(void);
 void Timer_Encoder_Init(TIM_TypeDef* TIMx, GPIO_TypeDef* GPIOx, uint16_t pin_ch1, uint16_t pin_ch2, uint8_t AF);
-// 两段式：Timer_System_Init() 只配时基（不产生中断、不开 NVIC）；
-// Timer_System_Start() 在电机句柄/PID/安全状态全部就绪后才清 UIF 并使能中断与计数。
+// 释放 PB3/PB4/PA15（JTAG 默认占用），须在 Timer_Encoder_Init(ENC_RIGHT_*) 之前调用，
+// 否则 TIM3_CH1(PB4) 收不到右编码器 A 相。只关 JTAG-DP，保留 SWD。
+void Timer_FreeJtagPins(void);
+// 两段式：Init() 只配时基（不开中断/NVIC）；Start() 在电机句柄、PID、
+// 安全状态就绪后才清 UIF 并使能中断与计数。
 void Timer_System_Init(void);
 void Timer_System_Start(void);
 void Timer_TickHook(void);          // 由 TIM6 ISR 每拍调用（实测周期用）
@@ -118,35 +135,42 @@ uint32_t Timer_GetMeasuredTickCount(void);
 #define RIGHT_DIR2_PIN      GPIO_Pin_15
 
 // ===== 轮速标定 =====
-// 实测：轮子转 1 圈 = 1456 counts（手转一整圈的计数差，以实测为准）
-// 1456 = 13×4×28：编码器实际约 13 线/电机轴转 × TI12 四倍频 × 减速比 28
-#define WHEEL_COUNTS_PER_REV  1456
-#define WHEEL_DIAMETER_MM     65     // TODO: 轮子外径(mm)，用于换算 mm/s / m/s，请按实际填写
+// 电机（2026-10 更换）：母线 12V，无载输出 183rpm / 电机轴 11000rpm -> 减速比 1:60。
+// 实测：输出轴转 1 圈 ≈ 3128 counts（控制台 S 命令读 ENC 差值）。
+//   3120 = 13 线/电机轴转 x 60 x TI12 四倍频。
+//   校验：183rpm = 3.05rps -> 3.05 x 3120 = 9516 counts/s（空载上限）。
+//   分辨率：2rps 时每 10ms 约 62 counts，±1 count ≈ ±0.016rps。
+#define WHEEL_COUNTS_PER_REV  3120
+// 履带几何（实测）：主动轮外径 50mm，左右中心距 200mm，履带接地长 190mm。
+//   无载最高轮速 = 183rpm x pi x 50mm / 60 = 479mm/s（12V）；counts/mm = 3120/(pi*50) = 19.9
+#define WHEEL_DIAMETER_MM     50
 
-// ===== 轮速单位换算（全工程共用，避免各处重复定义）=====
-//   rps     = counts/s ÷ WHEEL_COUNTS_PER_REV
-//   counts/s = mm/s × WHEEL_COUNTS_PER_REV / (π × 轮径)
+// ===== 轮速单位换算（全工程共用）=====
+//   rps      = counts/s / WHEEL_COUNTS_PER_REV
+//   counts/s = mm/s * WHEEL_COUNTS_PER_REV / (pi * 轮径)
 #define WHEEL_CIRC_MM         (3.14159265f * (float)WHEEL_DIAMETER_MM)
 #define WHEEL_COUNTS_TO_MMPS(c)  ((float)(c) * WHEEL_CIRC_MM / (float)WHEEL_COUNTS_PER_REV)
 #define WHEEL_MMPS_TO_COUNTS(v)  ((float)(v) * (float)WHEEL_COUNTS_PER_REV / WHEEL_CIRC_MM)
 
 // ===== PID 参数（速度控制）=====
-// 控制反馈与目标统一用 counts/s；轮速换算关系：
-//   rps  = counts/s ÷ WHEEL_COUNTS_PER_REV
-//   mm/s = rps × π × WHEEL_DIAMETER_MM
-// PID 输出为 PWM(0~PWM_TIM_ARR)，输出>0 正转，<0 反转
-// 注意：KP/KI 需按速度量级标定，此处为初值，请实测整定
-#define PID_LEFT_SPEED_RPS    2.0f                        // 目标轮速（转/秒）→ 2912 counts/s
-#define PID_LEFT_KP           0.30f
-#define PID_LEFT_KI           0.10f
+// 反馈与目标统一用 counts/s：rps = counts/s / WHEEL_COUNTS_PER_REV
+// PID 输出为 PWM(-PWM_TIM_ARR~+PWM_TIM_ARR)，>0 正转，<0 反转。
+// 增益按分辨率 3120 counts/圈 换算，基准：满 PWM 对应误差约 2.3rps。
+//   满 PWM 误差 = PWM_TIM_ARR/Kp = 1000/0.14 = 7143 counts/s ≈ 2.3rps
+// 以下为初值，需台架实测整定。
+// PID_*_SPEED_RPS 仅为参考值，不参与运行：实际 setpoint 由下行帧经
+// Chassis 限幅/斜坡后给出（Chassis_GetSetpointLeft/Right）。
+#define PID_LEFT_SPEED_RPS    1.5f                        // 目标轮速（转/秒）→ 4680 counts/s ≈ 236 mm/s
+#define PID_LEFT_KP           0.14f
+#define PID_LEFT_KI           0.23f
 #define PID_LEFT_KD           0.0f
-#define PID_LEFT_SETPOINT     (PID_LEFT_SPEED_RPS * WHEEL_COUNTS_PER_REV)   // = SPEED_RPS×1456
+#define PID_LEFT_SETPOINT     (PID_LEFT_SPEED_RPS * WHEEL_COUNTS_PER_REV)   // = SPEED_RPS×3120
 
-#define PID_RIGHT_SPEED_RPS   2.0f                        // 目标轮速（转/秒）→ 2912 counts/s
-#define PID_RIGHT_KP          0.30f
-#define PID_RIGHT_KI          0.10f
+#define PID_RIGHT_SPEED_RPS   1.5f                        // 目标轮速（转/秒）→ 4680 counts/s ≈ 236 mm/s
+#define PID_RIGHT_KP          0.14f
+#define PID_RIGHT_KI          0.23f
 #define PID_RIGHT_KD          0.0f
-#define PID_RIGHT_SETPOINT    (PID_RIGHT_SPEED_RPS * WHEEL_COUNTS_PER_REV)  // = SPEED_RPS×1456
+#define PID_RIGHT_SETPOINT    (PID_RIGHT_SPEED_RPS * WHEEL_COUNTS_PER_REV)  // = SPEED_RPS×3120
 
 // PID 微分/积分时间尺度统一取控制周期，避免时基与 dt 不一致
 #define PID_DT                CTRL_DT_S

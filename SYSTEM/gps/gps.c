@@ -1,17 +1,13 @@
 // ============================================================
 //  GPS (USART6, NMEA0183) 驱动
 //
-//  职责分离（不能混）：
-//    ISR(GPS_ProcessByte)  : 只拼行 + 入环形队列，不做字符串/浮点解析
-//    主循环(GPS_Process)   : 从队列取行做 NMEA 解析
-//  旧实现 ISR 与主循环共用一个 gps_rx_buf，主循环 strtok/atof 时
-//  下一行会直接覆盖正在解析的字符串 —— 现已改为队列交接。
+//  职责分离：
+//    ISR(GPS_ProcessByte) : 只拼行 + 入环形队列，不做字符串/浮点解析
+//    主循环(GPS_Process)  : 从队列取行做 NMEA 解析
+//  不使用共享缓冲，避免 ISR 写入覆盖主循环正在解析的字符串。
 //
-//  解析前必须通过的校验：
-//    1. '$' 开头
-//    2. '*' 后有合法 NMEA 异或校验和（否则整句丢弃）
-//    3. 语句类型必须在句首匹配（不再用 strstr，避免中间命中）
-//    4. 字段数量/字段值范围/浮点有限性
+//  解析前必须通过：'$' 开头、'*' 后合法 NMEA 校验和、句首类型匹配、
+//  字段数量/取值范围/浮点有限性检查。
 // ============================================================
 
 #include "gps.h"
@@ -51,23 +47,25 @@ static char *s_fields[GPS_MAX_FIELDS];
 static uint8_t GPS_ParseLine(char *nmea_str);
 
 // ============================================================
-//  硬件初始化 (USART6: PG9-RX, PG14-TX)
+//  硬件初始化 (USART6: PC6-TX, PC7-RX)
+//  GD32F407VET6 为 LQFP100，无 PORT G，故改用 PC6/PC7 ——
+//  这是 LQFP100 上 USART6 唯一可选引脚（PG9/PG14 仅 LQFP144 封装有）。
 // ============================================================
 void GPS_Init(uint32_t baudrate) {
     // 1. 使能时钟
     RCC_APB2PeriphClockCmd(RCC_APB2Periph_USART6, ENABLE);
-    RCC_AHB1PeriphClockCmd(RCC_AHB1Periph_GPIOG, ENABLE);
+    RCC_AHB1PeriphClockCmd(RCC_AHB1Periph_GPIOC, ENABLE);
 
-    // 2. 配置 GPIO (PG9-RX, PG14-TX)
+    // 2. 配置 GPIO (PC6-USART6_TX, PC7-USART6_RX)
     GPIO_InitTypeDef GPIO_InitStruct;
-    GPIO_InitStruct.GPIO_Pin = GPIO_Pin_9 | GPIO_Pin_14;
+    GPIO_InitStruct.GPIO_Pin = GPIO_Pin_6 | GPIO_Pin_7;
     GPIO_InitStruct.GPIO_Mode = GPIO_Mode_AF;
     GPIO_InitStruct.GPIO_Speed = GPIO_Speed_50MHz;
     GPIO_InitStruct.GPIO_OType = GPIO_OType_PP;
     GPIO_InitStruct.GPIO_PuPd = GPIO_PuPd_UP;
-    GPIO_PinAFConfig(GPIOG, GPIO_PinSource9, GPIO_AF_USART6);
-    GPIO_PinAFConfig(GPIOG, GPIO_PinSource14, GPIO_AF_USART6);
-    GPIO_Init(GPIOG, &GPIO_InitStruct);
+    GPIO_PinAFConfig(GPIOC, GPIO_PinSource6, GPIO_AF_USART6);
+    GPIO_PinAFConfig(GPIOC, GPIO_PinSource7, GPIO_AF_USART6);
+    GPIO_Init(GPIOC, &GPIO_InitStruct);
 
     // 3. 配置 USART6
     USART_InitTypeDef USART_InitStruct;

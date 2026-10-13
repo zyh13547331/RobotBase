@@ -60,13 +60,28 @@ static int32_t clamp_i32(int32_t v, int32_t lo, int32_t hi) {
 }
 
 static float ramp_toward(float cur, float target, float step_up, float step_dn) {
-    float d = target - cur;
-    if (d > 0.0f) {
-        return (d > step_up) ? (cur + step_up) : target;
-    } else if (d < 0.0f) {
-        return ((-d) > step_dn) ? (cur - step_dn) : target;
+    float cur_mag;
+    float target_mag;
+    float d;
+    float step;
+
+    // 改变方向必须先经过零点，然后才能向相反方向加速。
+    if (((cur > 0.0f) && (target < 0.0f)) ||
+        ((cur < 0.0f) && (target > 0.0f))) {
+        target = 0.0f;
     }
-    return cur;
+
+    cur_mag = (cur < 0.0f) ? -cur : cur;
+    target_mag = (target < 0.0f) ? -target : target;
+    d = target - cur;
+    if (d == 0.0f) return cur;
+
+    // 按速度幅值（大小）选择速率，而不是按带符号的数值方向：
+    // 越过零点后，反向指令属于加速，即使它的数值正在减小。
+    step = (target_mag < cur_mag) ? step_dn : step_up;
+    if (d > step) return cur + step;
+    if (d < -step) return cur - step;
+    return target;
 }
 
 // 会导致"不允许运动"的故障码：异常/看门狗/栈/断言
@@ -122,8 +137,7 @@ void Chassis_Init(WheelCtrl_t *left, WheelCtrl_t *right) {
 
     memset(&s_stats, 0, sizeof(s_stats));
 
-    // 上电时若上次是异常/看门狗复位，直接锁存故障：
-    // 不允许在无人确认的情况下自行恢复运动，必须由上位机或控制台清除
+    // 上次为异常/看门狗复位则锁存故障，需上位机或控制台显式清除
     f = FaultLog_GetLastFault();
     if (fault_is_blocking(f)) {
         s_fault_latched = 1;
@@ -170,9 +184,8 @@ void Chassis_Update(void) {
     imu_stale = ((now - BNO085_GetLastTick())   > (uint32_t)CHASSIS_IMU_STALE_TICKS) ? 1u : 0u;
 
     // ---- 2b. 超声"全体无回波"判定 ----
-    // 只有轮次推进（us_stale=0）却三路都拿不到有效距离时才累积；
-    // 任一路恢复有效距离立即清零。与 us_stale 互补：
-    //   us_stale 覆盖"驱动/定时器死了"，us_blind 覆盖"能采样但看不见"。
+    // 仅当轮次正常推进却三路均无有效距离时累积，任一路恢复即清零。
+    // 与 us_stale 互补：us_stale 判"驱动/定时器停止"，us_blind 判"能采样但看不见"。
 #if CHASSIS_US_BLIND_REQUIRE
     if (us_valid) {
         s_us_blind_cnt = 0;
@@ -194,9 +207,7 @@ void Chassis_Update(void) {
     }
 
     // ---- 4. 近障碍判定（去抖 + 迟滞）----
-    // 无回波(0xFFFF)视为"范围内无障碍"，这与 HC-SR04 的物理行为一致；
-    // 传感器失效分两类，分别由 us_stale 与 us_blind 判定（见步骤 2/2b）：
-    //   采样停滞 = 驱动/定时器死了；全体无回波 = 能采样但三路都看不见。
+    // 无回波(0xFFFF)视为无障碍；传感器失效由 us_stale / us_blind 单独判定
 #if CHASSIS_US_LIMIT_ENABLE
     if (us_valid && us_min <= (uint16_t)CHASSIS_US_STOP_CM) {
         if (s_us_stop_cnt < 0xFFFFu) s_us_stop_cnt++;
@@ -262,6 +273,24 @@ void Chassis_Update(void) {
         // 上限裁剪
         want_l = clamp_i32(want_l, -(int32_t)CHASSIS_MAX_WHEEL_MMPS, (int32_t)CHASSIS_MAX_WHEEL_MMPS);
         want_r = clamp_i32(want_r, -(int32_t)CHASSIS_MAX_WHEEL_MMPS, (int32_t)CHASSIS_MAX_WHEEL_MMPS);
+
+#if (CHASSIS_PIVOT_MODE != 0)
+        // 原地转向保护：仅当左右目标符号相反（真正的 pivot，含倒车原地转）。
+        // 单侧为 0 的普通差速转弯不在此列，不受影响。
+        if (((want_l > 0) && (want_r < 0)) || ((want_l < 0) && (want_r > 0))) {
+#if (CHASSIS_PIVOT_MODE == 2)
+            want_l = 0;
+            want_r = 0;
+#else
+            // 两轮缩同一比例 -> 转向中心不变，只是慢下来
+            {
+                float k = (float)CHASSIS_PIVOT_SCALE * 0.01f;
+                want_l = (int32_t)((float)want_l * k);
+                want_r = (int32_t)((float)want_r * k);
+            }
+#endif
+        }
+#endif
 
 #if CHASSIS_REVERSE_GUARD
         // 反向保护：目标方向与车轮当前转向相反、且车轮还在明显转动时，
@@ -379,8 +408,8 @@ void Chassis_OnDownlink(const Comm_DownCmd_t *cmd) {
         if ((cmd->flags & COMM_FLAG_CLEAR_FAULT) != 0u) {
             s_fault_latched = 0u;
             s_fault_code    = (uint8_t)FAULT_NONE;
-            // 只置标志：FaultLog_ClearFault() 要写 4 个 RTC 后备寄存器，
-            // 在关中断区间里做会把 100Hz 控制拍与 USART TXE 的最坏延迟拉长。
+            // 只置标志：FaultLog_ClearFault() 要写多个 RTC 后备寄存器，
+            // 在关中断区间内执行会拉长控制拍与 USART 的最坏延迟
             clear_fault_log = 1u;
         }
         // 锁存类命令
@@ -404,8 +433,7 @@ void Chassis_OnDownlink(const Comm_DownCmd_t *cmd) {
         ttl = (cmd->ttl_10ms != 0u) ? (uint16_t)cmd->ttl_10ms : (uint16_t)COMM_DEFAULT_CMD_TTL_TICKS;
         if (ttl < (uint16_t)COMM_MIN_CMD_TTL_TICKS) ttl = (uint16_t)COMM_MIN_CMD_TTL_TICKS;
         if (ttl > (uint16_t)COMM_MAX_CMD_TTL_TICKS) ttl = (uint16_t)COMM_MAX_CMD_TTL_TICKS;
-        // 快照里存"实际生效"的有效期，与 ttl_ticks 保持一致；
-        // 原来存的是未裁剪的原始值，两个字段会互相矛盾。
+        // 快照存裁剪后的有效期，与 ttl_ticks 保持一致
         s_cmd.cmd.ttl_10ms = (uint8_t)ttl;
         s_cmd.ttl_ticks    = ttl;
 
@@ -436,8 +464,8 @@ void Chassis_ClearEstop(void) {
 void Chassis_LatchFault(uint8_t code) {
     s_fault_code    = code;
     s_fault_latched = 1u;
-    // 异常处理里已经用 FaultLog_Record 记过带 PC/LR/CFSR 的现场，
-    // 这里只在“还没记过同一故障码”时补记，避免把现场覆盖成全 0
+    // 异常处理已用 FaultLog_Record 记过带 PC/LR/CFSR 的现场，
+    // 此处仅在故障码不同时补记，避免覆盖原有现场
     if ((uint8_t)FaultLog_GetLastFault() != code) {
         FaultLog_Record((FaultCode_t)code, 0u, 0u, 0u);
     }

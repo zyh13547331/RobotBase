@@ -28,8 +28,7 @@ void Motor_Init(Motor_HandleTypeDef* motor) {
 }
 
 void Motor_SetPWM(Motor_HandleTypeDef* motor, int32_t pwm) {
-    // 空指针防护：异常可能在电机句柄填充之前发生，
-    // Fault_Common() 会无条件调用安全停车，这里必须能安全空跑
+    // 空指针防护：故障路径可能在句柄填充前调用，必须能安全空跑
     if (motor == 0 || motor->pwm_tim == 0) return;
 
     if (pwm < 0) pwm = 0;
@@ -53,8 +52,7 @@ void Motor_SetDirection(Motor_HandleTypeDef* motor, int8_t dir) {
         GPIO_ResetBits(motor->dir1_port, motor->dir1_pin);
         GPIO_SetBits(motor->dir2_port, motor->dir2_pin);
     } else {
-        // dir=0：刹车（两个方向脚拉低）。具体是刹车还是滑行取决于驱动器输入语义，
-        // 必须对照驱动器手册确认；见验收清单“驱动器输入语义”一项。
+        // dir=0：两个方向脚拉低。刹车还是滑行取决于驱动器输入语义，需查手册
         GPIO_ResetBits(motor->dir1_port, motor->dir1_pin);
         GPIO_ResetBits(motor->dir2_port, motor->dir2_pin);
     }
@@ -71,14 +69,13 @@ void Motor_Brake(Motor_HandleTypeDef* motor) {
 }
 
 void Motor_SafeStop(Motor_HandleTypeDef* motor) {
-    // 安全停车：不做 PID，不保留旧方向，不依赖任何上层状态。
-    // 注意：PWM=0 与方向脚归零之间不要插入任何可能被打断的等待。
+    // 安全停车：不经 PID、不保留旧方向、不依赖上层状态
     Motor_Brake(motor);
 }
 
 void Motor_UpdateEncoder(Motor_HandleTypeDef* motor) {
-    // 用带符号 16 位差值解开计数回绕（单次采样间隔内增量远小于 32768）
-    // 适用于 16 位(TIM3)与 32 位(TIM2)编码器定时器，累计为 32 位不溢出
+    // 用带符号 16 位差值解回绕（单次采样间隔内增量远小于 32768），
+    // 16 位(TIM3)与 32 位(TIM2)编码器定时器通用，累计为 32 位
     uint16_t raw;
     int16_t  delta;
 

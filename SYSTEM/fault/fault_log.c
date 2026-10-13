@@ -121,13 +121,12 @@ void FaultLog_ClearFault(void) {
     BKP_Write(BKP_LAST_CFSR,  0u);
 }
 
-// 主循环停滞记录。刻意不走 FaultLog_Record 的 (pc,lr,cfsr) 现场字段，原因：
-//   1) 停滞是"性能事件"，把时长塞进 PC 字段会让 FaultLog_GetLastPC()
-//      返回一个时长，污染真正的异常现场分析；
-//   2) 它绝不能覆盖已记录的严重故障。否则后备寄存器里 HardFault/IWDG 等
-//      真实原因会被冲成 LOOP_STALL，而 LOOP_STALL 不在 fault_is_blocking()
-//      里 —— 下次上电读到的故障不再锁存，"故障后禁止自动恢复运动"被绕过。
-// 时长与次数改用独立计数暴露（见 FaultLog_GetLoopStall*）。
+// 主循环停滞记录。不写入 (pc,lr,cfsr) 现场字段：
+//   1) 停滞属性能事件，占用 PC 字段会污染真正的异常现场分析；
+//   2) 不能覆盖已记录的严重故障，否则 HardFault/IWDG 等真实原因被冲成
+//      LOOP_STALL，而 LOOP_STALL 不在 fault_is_blocking() 中，会导致
+//      下次上电不再锁存故障。
+// 时长与次数由独立计数暴露（FaultLog_GetLoopStall*）。
 void FaultLog_NoteLoopStall(uint32_t elapsed_ms) {
     if (s_loop_stall_count < 0xFFFFFFFFu) s_loop_stall_count++;
     if (elapsed_ms > s_loop_stall_max_ms) s_loop_stall_max_ms = elapsed_ms;
@@ -181,12 +180,11 @@ void Watchdog_Init(void) {
 #if IWDG_ENABLE
     // 注意：IWDG 一旦使能就无法关闭
     IWDG_WriteAccessCmd(IWDG_WriteAccess_Enable);
-    // 32kHz/64 = 500Hz，每格 2ms；reload = 500 * IWDG_TIMEOUT_MS / 1000
-    // !! 必须先乘后除 !! 写成 (32000/64/1000)*IWDG_TIMEOUT_MS 会被整数截断成 0
-    //    （32000/64 = 500；500/1000 = 0），RLR=0 时超时只有约 2ms，
-    //    正常主循环都会被反复复位。
+    // 时钟源为 IRC32K：GD32F4 典型 40kHz（ST F4 的 LSI 是 32kHz，沿用会让超时短 20%）。
+    // 40kHz/64 = 625Hz（每格 1.6ms），reload = 625 * IWDG_TIMEOUT_MS / 1000。
+    // 必须先乘后除；写成 (40000/64/1000)*MS 会被整数截断为 0，RLR=0 时超时约 2ms。
     IWDG_SetPrescaler(IWDG_Prescaler_64);
-    IWDG_SetReload((uint16_t)((32000u / 64u) * IWDG_TIMEOUT_MS / 1000u));   // = 500 -> 标称 1s
+    IWDG_SetReload((uint16_t)((40000u / 64u) * IWDG_TIMEOUT_MS / 1000u));   // = 625 -> 标称 1s
     IWDG_ReloadCounter();
     IWDG_Enable();
     s_wdg_enabled = 1;
@@ -205,11 +203,9 @@ void Watchdog_Refresh(void) {
     }
 }
 
-// 主循环健康检查 + 喂狗。
-// 关键点：只有"控制节拍还在走"时才喂狗。
-//   - 主循环卡死      -> 本函数不被调用      -> IWDG 复位
-//   - TIM6 中断已死   -> 节拍不推进          -> 停止喂狗 -> IWDG 复位
-//   - TIM1 输出被锁死 -> 复位后引脚回到安全初态
+// 主循环健康检查 + 喂狗。仅当控制节拍仍在推进时才喂狗：
+//   主循环卡死 -> 本函数不被调用 -> IWDG 复位
+//   TIM6 中断已死 -> 节拍不推进 -> 停止喂狗 -> IWDG 复位
 void Watchdog_LoopPass(void) {
     static uint32_t last_tick     = 0u;
     static uint8_t  same_tick_cnt = 0;

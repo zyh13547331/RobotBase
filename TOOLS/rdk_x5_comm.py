@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-RDK X5 <-> STM32F407 通信示例 / CLI
+RDK X5 <-> GD32F407VET6 通信示例 / CLI
 
-接线 : X5 TX -> STM32 PA3 (USART2_RX)
-       X5 RX -> STM32 PA2 (USART2_TX)
+接线 : X5 TX -> GD32 PA3 (USART2_RX)
+       X5 RX -> GD32 PA2 (USART2_TX)
        GND 共地（务必共地）
 参数 : 115200 8N1
 

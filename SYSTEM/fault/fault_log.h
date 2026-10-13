@@ -37,8 +37,8 @@ typedef enum {
 } ResetReason_t;
 
 // ---- 看门狗配置 ----
-// LSI 典型 32kHz（F407 手册范围 17~47kHz），故实际超时时间有约 ±40% 误差：
-//   PSC=64 -> 标称 500Hz，reload=500 -> 标称 1s（最坏约 0.68s ~ 1.9s）
+// 时钟源 IRC32K 典型 40kHz（GD32F4），故实际超时时间有约 ±40% 误差：
+//   PSC=64 -> 标称 625Hz，reload=625 -> 标称 1s（最坏约 0.6s ~ 1.7s）
 #define IWDG_ENABLE             1
 #define IWDG_TIMEOUT_MS         1000u
 // 主循环单次迭代超过该值即记录 LOOP_STALL（不直接复位，便于观察）

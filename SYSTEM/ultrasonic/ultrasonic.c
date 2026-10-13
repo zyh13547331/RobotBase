@@ -7,15 +7,12 @@
 // HC-SR04 驱动（TIM4 输入捕获测 Echo 脉宽）
 //   三路共用 TIM4，1MHz 计数；主循环由 Ultrasonic_Update 轮询调度。
 //   每路每轮连测 US_SAMPLES_PER_SHOT 次，中值滤波后输出(cm)。
-//   超时/超量程/毛刺样本统一记为 0xFFFF，整轮中值若为 0xFFFF 则判无效。
+//   超时/超量程/毛刺样本记为 0xFFFF，整轮中值若为 0xFFFF 则判无效。
 //
-//   边沿判定（2026-09 重写）：
-//     旧实现靠在 ISR 里读 GPIO 电平判断是上升还是下降，ISR 稍晚于窄脉冲
-//     就会误判。现在改为【捕获事件状态机】：
-//       每个测量开始前把极性置为 Rising 且 edge_state=0；
-//       第 1 次捕获必然是上升沿，置为 Falling 且 edge_state=1；
-//       第 2 次捕获必然是下降沿（硬件已按极性过滤）。
-//     GPIO 电平只做交叉校验，不再作为判定依据。
+//   Echo 边沿判定采用捕获事件状态机（不读 GPIO 电平）：
+//     测量开始前极性置 Rising 且 edge_state=0；第 1 次捕获为上升沿，
+//     随后置 Falling 且 edge_state=1；第 2 次捕获为下降沿（硬件极性过滤）。
+//     GPIO 电平仅做交叉校验。
 // ============================================================
 
 // ====== 内部状态 ======
@@ -86,13 +83,10 @@ static void US_GPIO_Init(void) {
 }
 
 // ====== 捕获通道工具 ======
-// TIM_ICInit 内部对 TIM4->CCER 做"读-改-写"（清本通道 CCxP 位再置新极性），
-// 而 CCER 是三路共用的。本函数会被两个上下文调用：
-//   主循环 Ultrasonic_Update -> US_ArmRising -> 这里
-//   TIM4 捕获中断 Ultrasonic_TimerIRQ -> 这里
-// 不加临界区时，主循环改 CH1 极性期间被 ISR 抢占改 CH2，后写的会丢掉前者的位，
-// 导致某一路以错误极性武装 -> 漏捕获/错边沿 -> 距离数据抖动或整路无效。
-// 超声是"近障碍停车"的唯一输入，所以这里必须互斥。
+// TIM_ICInit 对共用的 TIM4->CCER 做读-改-写，而本函数会被主循环
+// （US_ArmRising）与 TIM4 捕获中断两个上下文调用。无临界区时后写者会
+// 覆盖前者的极性位，导致通道以错误极性武装、漏捕获或错边沿。
+// 超声是近障碍停车的唯一输入，故必须互斥。
 static void US_SetPolarity(uint8_t idx, uint16_t polarity) {
     TIM_ICInitTypeDef ic;
     uint32_t primask = __get_PRIMASK();
@@ -108,10 +102,9 @@ static void US_SetPolarity(uint8_t idx, uint16_t polarity) {
     if (!primask) __enable_irq();
 }
 
-// 每轮测量开始前调用：重新武装为“等待上升沿”，并清掉可能残留的捕获标志
-// 整个"改状态 + 改极性 + 清标志"序列必须原子：否则 ISR 可能在本序列中间
-// 处理一次残留捕获，把 edge_state 置 1、极性改成 Falling，随后这里再改回
-// Rising，造成"状态与硬件极性不一致"，下一次下降沿会被当成上升沿。
+// 每轮测量开始前重新武装为等待上升沿，并清除残留捕获标志。
+// 整个序列必须原子：否则 ISR 可能在中间处理残留捕获，把 edge_state 置 1、
+// 极性改为 Falling，随后这里又改回 Rising，造成状态与硬件极性不一致。
 static void US_ArmRising(uint8_t idx) {
     uint32_t primask = __get_PRIMASK();
     __disable_irq();
@@ -311,7 +304,7 @@ void Ultrasonic_GetStats(Ultrasonic_Stats_t *st) {
 }
 
 // ====== TIM4 捕获中断（由 stm32f4xx_it.c 的 TIM4_IRQHandler 转发） ======
-// 边沿类型由【捕获事件状态机】决定，不再靠读 GPIO 电平判断；
+// 边沿类型由捕获事件状态机决定，不依赖读 GPIO 电平；
 // GPIO 电平仅做一次交叉校验，发现错过整个脉冲时重新同步。
 void Ultrasonic_TimerIRQ(void) {
     uint8_t i;

@@ -31,7 +31,7 @@
 
 | 项 | 值 |
 |---|---|
-| 接口 | USART2，`PA2 = STM32 TX → X5 RX`，`PA3 = STM32 RX ← X5 TX` |
+| 接口 | USART2，`PA2 = GD32 TX → X5 RX`，`PA3 = GD32 RX ← X5 TX` |
 | 电气 | TTL 3.3V，**必须共地**；线不宜过长、远离动力线（长线/强干扰需考虑 RS-485 或隔离） |
 | 参数 | **115200 8N1，无流控** |
 | 上行 | 100 Hz，57 字节/帧 ≈ 5.7 kB/s |
@@ -120,9 +120,10 @@ AA 55 | len | type | payload... | crc16(LE) | BB
 
 ```
 |原始值| > 2000 mm/s  → 先夹到 ±2000
-再限幅到 CHASSIS_MAX_WHEEL_MMPS = 500 mm/s
-再有斜坡 加速 800 mm/s² / 减速 1500 mm/s²
+再限幅到 CHASSIS_MAX_WHEEL_MMPS = 300 mm/s
+再有斜坡 加速 500 mm/s² / 减速 1000 mm/s²
 再有反向保护（车轮还在转时不反向驱动）
+再有原地转向限速（左右目标反向时等比缩放到 CHASSIS_PIVOT_SCALE%，默认 50%）
 ```
 
 ---
@@ -292,18 +293,24 @@ vL = clamp(vL, -CHASSIS_MAX_WHEEL_MMPS, CHASSIS_MAX_WHEEL_MMPS)
 vR = clamp(vR, -CHASSIS_MAX_WHEEL_MMPS, CHASSIS_MAX_WHEEL_MMPS)
 ```
 
-> ⚠️ `L_mm` 要实测。另外 `WHEEL_DIAMETER_MM` 目前固件里是**占位 65**（见 §8），
-> 所以 `speed_*` 的 mm/s 数值现在**不准**，标定前别拿它做里程计精度评估。
+> ✅ 本车已实测：中心距 `L_mm = 200`（左右履带中心线）、主动轮外径 50mm（已填入固件 `WHEEL_DIAMETER_MM`）。
+> 履带接地长度 190mm（≈中心距的 0.95，比值越大侧滑越严重）→ ①`track_mm` 换算可用 200，
+> 但②**里程计必须再加滑移系数**（见 §5.3）；③最高角速度按理论 `2v/L` 算是 3.0 rad/s，实际会明显偏小，要实标。
 
 ### 5.3 里程计（`/odom`）
 
 上行只给**轮速(mm/s)**，没有累计计数，所以只能积分：
 
 ```python
+# 履带转向靠侧滑，实际偏转角远小于理论值，必须用实测滑移系数修正：
+K_SLIP = 0.75          # 实测标定：原地转半圈，K_SLIP *= 理论角度/实测角度（先 0.75 试）
+
 dt = (now - last).nanoseconds / 1e9
-ds = 0.5 * (vL + vR) * 1e-3 * dt      # mm/s → m/s → 米
-dtheta = (vR - vL) * 1e-3 * dt / (L_mm * 1e-3)
+ds = 0.5 * (vL + vR) * 1e-3 * dt               # mm/s → m/s → 米
+dtheta = K_SLIP * (vR - vL) * 1e-3 * dt / (L_mm * 1e-3)
 ```
+> 本车接地 190mm / 中心距 200mm，比值高（侧滑大），`K_SLIP` 很可能在 0.6~0.8 之间，
+> 别拿 1.0 当起点——那会让每次转弯都"转过头"。
 速度用两帧间 `dt`（**用 `time.monotonic()` 或 ROS 时间，不要用上行 `t_ms`**，`t_ms` 只有 ms 分辨率）。
 用 `nav_msgs/Odometry` 时记得填 `header.frame_id="odom"`、`child_frame_id="base_link"`，
 并发布 `odom → base_link` 的 TF（或用 `robot_localization`）。
@@ -327,7 +334,8 @@ class ChassisDriver(Node):
         super().__init__("chassis_driver")
         self.declare_parameter("port", "/dev/ttyUSB0")
         self.declare_parameter("baud", 115200)
-        self.declare_parameter("track_mm", 200.0)      # TODO 实测
+        self.declare_parameter("track_mm", 200.0)      # 实测：左右履带中心线距离
+        self.declare_parameter("slip", 0.75)           # 里程计转向滑移系数（实测标定）
         self.declare_parameter("cmd_period_ms", 20)
 
         self.ser = serial.Serial(self.get_parameter("port").value,
@@ -485,9 +493,9 @@ class ChassisDriver(Node):
 
 | # | 项 | 现状 | 影响 |
 |---|---|---|---|
-| 1 | **`WHEEL_DIAMETER_MM`** | 固件里是**占位 65**（`timer_config.h`） | `speed_*` 的 mm/s、限速真值、里程计**全部不准**，必须实测后改固件重新烧录 |
-| 2 | **轮距 `L_mm`** | 驱动侧参数，需实测 | 差速换算精度 |
-| 3 | 编码器标定 | `WHEEL_COUNTS_PER_REV = 1456`（13×4×28，已实测） | 一般不用改 |
+| 1 | **`WHEEL_DIAMETER_MM`** | 已按实测填 **50mm**（主动轮外径；履带包覆后的有效直径建议复量） | 影响 `speed_*` 的 mm/s、限速真值、里程计 |
+| 2 | **轮距 `L_mm`** | 已实测 **200mm**（中心距）；履带接地 190mm | 差速换算；里程计还需滑移系数 |
+| 3 | 编码器标定 | `WHEEL_COUNTS_PER_REV = 3120`（新电机实测：输出轴 1 圈 ≈ 3128 counts） | 不匹配会让轮速 rps / mm/s 全线偏移 |
 | 4 | 物理层 | 当前是板内 TTL，长线不可靠 | 长走线/靠近动力线 → 考虑 RS-485 或加隔离 |
 | 5 | 硬件安全链 | 急停输入 / 驱动器 EN / TIM1 Break / 低压 **均未接线** | 安全完全依赖软件 + 通信；详见 `TOOLS/ACCEPTANCE.md` §4 |
 
@@ -534,7 +542,7 @@ python TOOLS/fault_inject.py --port /dev/ttyUSB0
 | `rx_err_cnt` 持续增长 | **你发的帧**格式/CRC 错 | 是否用了旧版协议（v1 累加和）？直接用 `build_down()` |
 | `tx_drop_cnt` 增长 | 上行拥塞 | 别把上行周期改密；检查 Tx 环（256B）是否被卡 |
 | 一挂 `cmd_vel` 就慢 | 收线程占了回调线程 | 串口 IO 移到独立线程 |
-| 里程计越走越偏 | `WHEEL_DIAMETER_MM` 占位 65 未标定 | 实测轮径 → 改固件 → 重烧 |
+| 里程计越走越偏 | 转向滑移未修正（`K_SLIP`） | 原地转半圈标定 `K_SLIP`；轮径已实测 50mm |
 | 急停解不掉 | 只发了 `ENABLE` | 必须显式 `CMD_CLEAR_ESTOP` |
 
 ---
@@ -560,7 +568,7 @@ python TOOLS/fault_inject.py --port /dev/ttyUSB0
 ### A.1 接线
 
 ```
-   X5（40pin UART 或 USB-TTL）              STM32F407（USART2）
+   X5（40pin UART 或 USB-TTL）              GD32F407（USART2）
    ┌──────────────────┐                     ┌──────────────────┐
    │  TX  ────────────┼────────────────────►│  PA3   RX        │
    │  RX  ◄───────────┼─────────────────────│  PA2   TX        │
@@ -571,9 +579,9 @@ python TOOLS/fault_inject.py --port /dev/ttyUSB0
 
 | 注意项 | 说明 |
 |---|---|
-| **RX/TX 必须交叉** | 最常见错误。X5 的 TX 接 STM32 的 **RX(PA3)** |
+| **RX/TX 必须交叉** | 最常见错误。X5 的 TX 接底盘主控的 **RX(PA3)** |
 | **必须共地** | 只接两根信号线不共地 → 收到乱码或什么都收不到 |
-| **电平 3.3V** | X5 排针**不耐 5V**。用 3.3V 的 USB-TTL，不要用 5V 电平的适配器（STM32 侧 PA2/PA3 是 5V 容忍，但 X5 不是） |
+| **电平 3.3V** | X5 排针**不耐 5V**。用 3.3V 的 USB-TTL，不要用 5V 电平的适配器（底盘主控侧 PA2/PA3 是 5V 容忍，但 X5 不是） |
 | **不要占用系统串口** | 若设备节点上挂着登录控制台（`cat /proc/cmdline` 里的 `console=`），换一个 UART |
 | **40pin UART 需先使能** | RDK X5 的排针 UART 一般要先在系统的外设配置工具里打开（按 D-Robotics 官方文档），否则节点不存在或不可用 |
 

@@ -52,8 +52,8 @@
 | 2.5 | 急停解除需显式命令 | 发 `ENABLE|CLEAR_ESTOP` 后恢复 `RUN` | | ☐ |
 | 2.6 | **软停车** | `--case enableoff`（flags=0）：state→`DISABLED`，PWM=0 | | ☐ |
 | 2.7 | 命令有效期 | `--case cmdttl`：ttl=50ms + 120ms 间隔 → 周期性 `DISABLED` | | ☐ |
-| 2.8 | **近障碍停车** ⚠运动 | 手/挡板从 1m 缓慢靠近中间超声，<25cm 时 state→`OBSTACLE` 且 PWM=0；离开后自动恢复 | | ☐ |
-| 2.9 | 近障碍限速 ⚠运动 | 在 25~60cm 区间内目标速度被线性压低（对比上报轮速） | | ☐ |
+| 2.8 | **近障碍停车** ⚠运动 | 手/挡板从 1m 缓慢靠近中间超声，<10cm 时 state→`OBSTACLE` 且 PWM=0；离开后自动恢复 | | ☐ |
+| 2.9 | 近障碍限速 ⚠运动 | 在 10~30cm 区间内目标速度被线性压低（对比上报轮速） | | ☐ |
 | 2.10 | 超声**采样停滞**判故障 | 让 `Ultrasonic_Update()` 停止被调用（临时在函数入口 `return`）：>1.5s 后 state→`SENSOR_FAULT` 且 `US_STALE` 置位 | | ☐ |
 | 2.10b | 超声**全体无回波**判故障 | 拔掉三路 Echo（Trig 照常输出）：**轮次仍会推进**（超时也算完成一轮），故 `US_STALE` **不会**置位；应靠"全体无回波"判据在 >3s 后 state→`SENSOR_FAULT`，`S` 命令里 `us_blind:1`。任一路恢复有效距离后立即自动恢复 | | ☐ |
 | 2.11 | **不反向** | 运行中触发急停/失联，用示波器同时看 PA8 与 PE11 及两个方向脚：方向脚不得出现反向电平 | | ☐ |
@@ -169,19 +169,21 @@
 
 | # | 项 | 方法 | 结果 |
 |---|---|---|---|
-| 9.1 | 右编码器 PB4 与 NJTRST 复用 | 分别在"接调试器"和"不接调试器"下验证 TIM3 计数一致 | ☐ |
+| 9.1 | 左编码器 PB4 与 NJTRST 复用 | 分别在"接调试器"和"不接调试器"下验证 TIM3 计数一致 | ☐ |
 | 9.2 | 编码器回绕假设 | 相邻采样增量必须远小于 32768；高转速下验证 `ENC` 计数不跳变 | ☐ |
 | 9.3 | 右轮 PWM 接线 | 确认已从 PD12 改到 PE11 | ☐ |
-| 9.4 | 轮径标定 | `WHEEL_DIAMETER_MM` 当前为占位 65，实测后修正；它影响 mm/s 换算与限速真值 | ☐ |
+| 9.4 | 轮径标定 | `WHEEL_DIAMETER_MM=50`（实测主动轮外径 5cm）；若履带包覆使有效直径变大，复量后修正 | ☐ |
 | 9.5 | 驱动器输入语义 | 方向脚"两低"到底是刹车还是滑行、PWM=0 时电机状态，需查手册确认；必要时调整 `Motor_SafeStop()` | ☐ |
-| 9.6 | 换向静默是否足够 | `MOTOR_DIR_DEADTIME_TICKS=3`（30ms）对当前驱动器是否足够，必要时加大 | ☐ |
+| 9.6 | 换向静默是否足够 | `MOTOR_DIR_DEADTIME_TICKS=7`（70ms）对当前驱动器是否足够，必要时加大 | ☐ |
 | 9.7 | GPS 波特率/模块配置 | `GPS_Init(9600)` 与模块实际输出一致 | ☐ |
 | 9.8 | BNO085 输出模式与固件 | 确认模块确为 RVC 欧拉角模式、19 字节帧、0.01° 单位 | ☐ |
 | 9.9 | README/文档与工程一致 | 见根目录 `README.md`、`TOOLS/PROTOCOL.md` | ☐ |
 | 9.10 | 构建产物与凭据 | `OBJ/` 等构建输出不要进版本管理；`OBJ/Template.build_log.htm` 含工具许可信息，不要外发 | ☐ |
 | 9.11 | `OPEN_LOOP_TEST` 生产禁用 | `timer_config.h` 中必须为 0（=1 时安全监督器被旁路，仅限台架标定） | ☐ |
 | 9.12 | **零目标下的反向制动** | `setpoint=0` 而车轮仍在转时，纯速度 PID 会输出反向以制动（`CHASSIS_REVERSE_GUARD` 只看目标符号，`0` 没有符号，覆盖不到）。台架确认这种"反向制动"的强度是否可接受；必要时在 `Wheel_Update()` 里对 `|setpoint|<=MOTOR_SPEED_EPS` 禁止反向输出，或改为滑行。**依赖 PID 增益标定，须在 9.5 之后做** | ☐ |
-| 9.13 | 换向静默是否够"分段" | 当前是"方向脚归零 + 静默 3 拍 → 静默结束后同一拍翻方向脚并给 PWM"。若驱动器要求方向建立时间（DIR 先于 PWM），需要拆成两段静默。与 9.5/9.6 一起确认 | ☐ |
+| 9.13 | 换向静默是否够"分段" | 当前是"方向脚归零 + 静默 7 拍 → 静默结束后同一拍翻方向脚并给 PWM"。若驱动器要求方向建立时间（DIR 先于 PWM），需要拆成两段静默。与 9.5/9.6 一起确认 | ☐ |
+| 9.14 | **反馈低通时间常数** | 编码器 3120 counts/圈，履带打滑使反馈尖刺明显，已在 `Wheel_Update()` 加一阶低通（`MOTOR_SPEED_LPF_TAU_S=30ms`）。台架对比：滤波前后稳态速度波动、阶跃响应超调。**偏慢就降到 15~20ms；仍抖可再加 Kd**；`MOTOR_SPEED_LPF_ENABLE=0` 可一键退回原行为 | ☐ |
+| 9.15 | **原地转向策略** | 履带原地转对地面破坏大、电流最高，已在 `chassis.c` 加策略：`CHASSIS_PIVOT_MODE` 0=不限制 / 1=限速（`CHASSIS_PIVOT_SCALE`，默认 50%）/ 2=禁止。**确认实际场地能否接受原地转向**，不能就改 2；能但怕过热/拖印就调 1 的比例 | ☐ |
 
 ---
 
@@ -196,3 +198,58 @@
    工程里虽有 CAN 库文件，但没有建立应用层。
 3. **单元测试 CI** —— 主机侧协议测试可进 CI；固件侧目前依赖 `UV4.exe` 命令行构建 + 上机自检。
 4. **GPS 时间同步 / PPS**、**航位推算**、**CAN 底盘协议** —— 未涉及。
+
+---
+
+## 11. 履带（skid-steer）改造状态
+
+平台由两轮差速改为履带，运动学模型相同（仍为差速），不需改结构，
+改的是几何参数、阻力相关参数与打滑补偿。
+
+### 11.1 已完成（软件）
+
+| 项 | 位置 | 现值 |
+|---|---|---|
+| 编码器分辨率 | `timer_config.h` `WHEEL_COUNTS_PER_REV` | 3120 counts/圈（实测 1 圈 ≈ 3128） |
+| 主动轮直径 | `timer_config.h` `WHEEL_DIAMETER_MM` | 50mm（实测） |
+| 速度上限 | `chassis.h` `CHASSIS_MAX_WHEEL_MMPS` | 300mm/s（=1.91rps），Py 侧已同步 |
+| 加/减速斜坡 | `chassis.h` | 500 / 1000 mm/s² |
+| 反向保护阈值 | `chassis.h` `CHASSIS_REVERSE_EPS_MMPS` | 200mm/s |
+| 起转 PWM / 换向滞回 / 换向静默 | `motor_control.h` | 250 / 40 / 7拍(70ms) |
+| PID 初值 | `timer_config.h` | Kp 0.14 / Ki 0.23（按 3120 分辨率换算） |
+| 反馈一阶低通 | `motor_control.h` | 启用，tau=30ms |
+| 原地转向策略 | `chassis.h` `CHASSIS_PIVOT_MODE` | 1（限速 50%） |
+| 上位机轮距 / 滑移系数 | `X5_DRIVER_GUIDE.md` | track 200mm / K_SLIP 0.75（待标定） |
+
+### 11.2 待实测（阻塞项，未完成前不建议装车跑闭环）
+
+| # | 项 | 方法 |
+|---|---|---|
+| 1 | **左右映射** | 手转左轮、右轮，看 `S` 的 `ENC L/R` 是否对应；轮子接线已用固件对调（`ENC_LEFT_*=TIM3` / `ENC_RIGHT_*=TIM2`），上电后仍需复核。另需用正 PWM 确认 PWM/方向侧与物理侧也对应 |
+| 2 | 编码器/电机方向 | 换电机后必做：`OPEN_LOOP_TEST=1` 开环验（README §2.3） |
+| 3 | 轮速实际上限 | 满 PWM 读 `S` 的 `measL/R` → 复核并定值 `CHASSIS_MAX_WHEEL_MMPS` |
+| 4 | 起转 PWM | 开环从 0 递增，记录能稳定起转的最小值 → **实测 200**，已写入 `MOTOR_MIN_PWM` |
+| 5 | PID 整定 | 0→1rps 阶跃，看超调/稳态误差/振荡 |
+| 6 | 低通时间常数 | 对比 tau=15/30/50ms 的稳态波动与响应（9.14） |
+| 7 | 滑移系数 | 原地转 360° 对比 IMU yaw（里程计用） |
+| 8 | 原地转是否全速 | 确认不过流/不拖印后 `CHASSIS_PIVOT_MODE` 改 0 |
+| 9 | 落地带载速度 | 开环/闭环在地上正常跑 2~3s，记录稳定轮速（架空 386mm/s，落地若只有几十 mm/s 说明履带过紧/摩擦过大） |
+| 10 | 驱动器语义 | 方向脚两低是刹车还是滑行、允许的 PWM 频率（9.5/9.6） |
+| 11 | **换板后引脚复核** | 上电前确认 GPS 已挪到 PC6/PC7；`S` 复核 `ENC L/R` 与物理左右对应 |
+| 12 | GD32 起振与主频 | 上电确认 SYSCLK=168MHz（HSE 不起振会 fallback 到 HSI 16MHz，TIM6 时基将变 5 倍） |
+
+### 11.3 主控换板（GD32F407VET6 / LQFP100）
+
+| 项 | 位置 | 现值 |
+|---|---|---|
+| 芯片 | — | GD32F407VET6（LQFP100 / 512KB Flash）；原 STM32F407ZGT6（LQFP144）已弃用 |
+| GPS 引脚 | `gps.c` | PG9/PG14 → **PC6(TX)/PC7(RX)**（LQFP100 无 PORT G） |
+| 左右编码器映射 | `timer_config.h` | `ENC_LEFT_*=TIM3/PB4~PB5`，`ENC_RIGHT_*=TIM2/PA0~PA1`（已固件对调） |
+| 编码器计数方向 | `timer_config.h` | `ENC_LEFT_INVERT=1` / `ENC_RIGHT_INVERT=0`（随物理轮子，保持不变） |
+| IWDG 时钟 | `fault_log.c` | IRC32K 40kHz / 64，reload 625（标称 1s） |
+| HSE 起振超时 | `stm32f4xx.h` | `HSE_STARTUP_TIMEOUT = 0x0FFFF` |
+| 时钟/启动文件 | — | 沿用 ST 的 `system_stm32f4xx.c` / `startup_stm32f40_41xxx.s`（PLL 寄存器兼容，StdPeriph 库照用） |
+| Keil 器件 | `Template.uvprojx` | 需选 **GD32F407VE**（装 `GigaDevice.GD32F4xx_DFP`，换 GD32 Flash 算法，IROM 512KB） |
+
+其余引脚在 LQFP100 上不变：PWM(PA8/PE11)、方向脚(PB12~PB15)、X5(PA2/PA3)、调试(PA9/PA10)、
+BNO085(PD2/PC12)、超声(PD9~PD14)。已确认全工程未使用其它 PORT F/G 引脚。

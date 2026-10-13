@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-RDK X5 <-> STM32F407 协议编解码（与 SYSTEM/comm/comm_protocol.c 严格对应）
+RDK X5 <-> GD32F407VET6 协议编解码（与 SYSTEM/comm/comm_protocol.c 严格对应）
 
 本模块【不依赖 pyserial】，纯编解码，便于：
   * 主机侧一致性与异常注入测试（TOOLS/test_rdk_x5_protocol.py）
@@ -59,9 +59,10 @@ RDK X5 <-> STM32F407 协议编解码（与 SYSTEM/comm/comm_protocol.c 严格对
     并进入 LINK_LOST -> 直接安全停车（关 PWM + 清方向 + 清 PID）。
   * flags bit0=0 会进入 DISABLED（软停车，bit0 恢复 1 可自动恢复）。
   * flags bit3=1 会【锁存】急停，必须用 flags bit1=1 显式解除（且链路有效）。
-  * 单帧目标超过 ±500mm/s 会在 STM32 侧被裁剪到上限；
+  * 单帧目标超过 ±300mm/s 会在 STM32 侧被裁剪到上限；
     超过 ±2000mm/s 的原始值先被夹住再限幅。
-  * 底盘还有加速度斜坡(800mm/s²)与反向保护（车轮还在转时不会反向驱动）。
+  * 底盘还有加速度斜坡(500mm/s² 加速 / 1000mm/s² 减速)、反向保护
+    （车轮还在转时不会反向驱动）与原地转向限速(CHASSIS_PIVOT_SCALE=50%)。
 """
 
 import struct
@@ -130,7 +131,7 @@ RESET_REASON_NAMES = {
 }
 
 # ---- 底盘限幅（对应 chassis.h，仅用于上位机侧预防性检查）----
-CHASSIS_MAX_WHEEL_MMPS = 500
+CHASSIS_MAX_WHEEL_MMPS = 300
 CHASSIS_MAX_CMD_MMPS = 2000
 CMD_TTL_DEFAULT_10MS = 20
 CMD_TTL_MIN_10MS = 5

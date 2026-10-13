@@ -8,19 +8,14 @@
 #include "motor_control.h"
 
 // ============================================================
-//  底盘安全监督器
+//  底盘安全监督器（在 TIM6 控制中断中每拍执行，100Hz）
 //
-//  为什么需要它：
-//    原设计把"失联停车"放在主循环 Comm_Task 里，而主循环会被
-//    GPS 解析、超声波轮询、阻塞式 printf 卡住；TIM6 控制中断却不会停。
-//    结果是主循环一卡，电机仍按上一次的目标继续跑。
-//
-//  本模块的所有判定都在 TIM6 控制中断里完成（100Hz），
-//  与被控对象同拍，任何上层卡死都会在超时窗口内落到安全状态。
+//  放在中断里而非主循环：主循环会被 GPS 解析、超声波轮询、printf 阻塞，
+//  中断不受影响，因此上层卡死时仍能在超时窗口内落到安全状态。
 //
 //  状态优先级（高 -> 低）：
 //    FAULT > ESTOP > OBSTACLE > SENSOR_FAULT > LINK_LOST > DISABLED > RUN
-//  只有 RUN 允许输出 PWM，其余状态一律走 Wheel_SafeStop()。
+//  仅 RUN 输出 PWM，其余状态均调用 Wheel_SafeStop()。
 // ============================================================
 
 typedef enum {
@@ -49,18 +44,32 @@ typedef enum {
 // ============================================================
 
 // ---- 速度限幅与斜坡 ----
-// CHASSIS_MAX_WHEEL_MMPS 必须与轮径标定一起核对：
-//   counts/s = mm/s × WHEEL_COUNTS_PER_REV / (π × WHEEL_DIAMETER_MM)
-#define CHASSIS_MAX_WHEEL_MMPS      500     // 实际运行速度上限 (mm/s)
+// 换算：counts/s = mm/s * WHEEL_COUNTS_PER_REV / (pi * WHEEL_DIAMETER_MM)
+//       = mm/s * 19.86（3120 counts/圈 ÷ 157.08mm 周长）
+// 电机规格：空载 183rpm → 479mm/s；实测架空 7660 counts/s = 386mm/s（规格的 80%）。
+// 本限速取实测空载的约 78%，留裕量给带载/上坡/电压跌落；落地带载速度待实测。
+// 反向时先按减速度降到 0，再按加速度建立反向速度。
+#define CHASSIS_MAX_WHEEL_MMPS      300     // 实际运行速度上限 (mm/s) = 1.91 rps = 5960 counts/s
 #define CHASSIS_MAX_CMD_MMPS        2000    // 下行单帧允许的原始上限（超出先裁剪再限幅）
-#define CHASSIS_ACCEL_MMPS2         800     // 加速斜坡 (mm/s^2)
-#define CHASSIS_DECEL_MMPS2         1500    // 减速斜坡 (mm/s^2)
+#define CHASSIS_ACCEL_MMPS2         500     // 加速斜坡 (mm/s^2)
+#define CHASSIS_DECEL_MMPS2         1000    // 减速斜坡 (mm/s^2)
 
 // ---- 反向保护 ----
-// 目标符号与实测速度符号相反、且实测速度仍大于该阈值时，
-// 把目标钳在 0，等车轮慢下来再反向，避免"反向驱动/反向制动"
+// 目标方向与实测速度相反且 |实测速度| > 阈值时把目标钳为 0，
+// 待轮速下降后再反向，避免反向制动/反向驱动
 #define CHASSIS_REVERSE_GUARD       1
-#define CHASSIS_REVERSE_EPS_MMPS    100     // (mm/s)
+#define CHASSIS_REVERSE_EPS_MMPS    200     // (mm/s)
+
+// ---- 原地转向（履带保护）----
+// 履带原地转向靠两侧滑移实现：对地面拖痕大、堵转电流最高，且打滑时
+// 编码器反馈与真实位移偏差最大。本开关仅作用于左右目标符号相反的工况，
+// 单侧为 0 的普通差速转弯不受影响。
+//   0 = 不限制；1 = 限速（两轮等比缩放，转向中心不变）；2 = 禁止（目标归 0）
+// 缩放位于斜坡之前，因此不会阶跃。
+// 本车（中心距 200mm / 接地 190mm / 12V）允许原地转，默认先给 50%，
+// 台架确认不过流、不拖印后可改 0 或把 SCALE 提到 80~100。
+#define CHASSIS_PIVOT_MODE          1
+#define CHASSIS_PIVOT_SCALE         50      // 百分比 (1~100)
 
 // ---- 链路与命令有效期 ----
 #define CHASSIS_LINK_TIMEOUT_MS     500u
@@ -68,34 +77,27 @@ typedef enum {
 
 // ---- 超声波避障 ----
 #define CHASSIS_US_LIMIT_ENABLE     1
-#define CHASSIS_US_STOP_CM          25u     // 低于此距离强制停车
-#define CHASSIS_US_SLOW_CM          60u     // 低于此距离线性限速（到 STOP 处降为 0）
+#define CHASSIS_US_STOP_CM          10u     // 低于此距离强制停车
+#define CHASSIS_US_SLOW_CM          30u     // 低于此距离线性限速（到 STOP 处降为 0）
 #define CHASSIS_US_STOP_DEBOUNCE_TICKS   2u     // 连续 N 拍才判定障碍（防单次抖动）
 #define CHASSIS_US_CLEAR_DEBOUNCE_TICKS  8u     // 连续 N 拍清晰才解除
-// 超声"采样停滞"判定（不是"无回波"）：
-// 开阔场地下无回波是正常现象，只有轮次计数完全不推进才说明驱动/定时器死了
+// 超声"采样停滞"：开阔场地下无回波属正常，只有轮次计数完全不推进
+// （驱动/定时器停止）才判为采样停滞
 #define CHASSIS_US_STALE_MS         1500u
 #define CHASSIS_US_STALE_TICKS      (CHASSIS_US_STALE_MS / CTRL_TICK_MS)
 #define CHASSIS_US_REQUIRE          1       // 1 = 采样停滞判为 SENSOR_FAULT 并禁止运动
 
-// ---- 超声"全体无回波"判定（与上面的"采样停滞"是两件事）----
-//   采样停滞   = 轮次计数不推进：驱动/定时器死了
-//   全体无回波 = 轮次正常推进，但三路都拿不到有效距离：
-//                Echo 线脱落、探头损坏、被遮挡失效……
-// 原实现只有前者。后者完全无法判定 —— 因为"超时无回波"也算完成一轮，
-// 所以拔掉三路 Echo 后轮次照常推进、us_stale 恒为 0，车会带着零避障
-// 能力正常运行（验收清单 2.10 期望的 SENSOR_FAULT 实际永远不会出现）。
-//
-// 取舍：开阔场地上三路都收不到回波在物理上是可能的（HC-SR04 量程 4m），
-// 因此阈值取得较长（3s），并且只要任何一路恢复有效距离就立刻清零。
-// 若你的实际场地确实会出现长时间三路无回波，把下面的开关改成 0。
+// ---- 超声"全体无回波"（与采样停滞是两个独立判据）----
+// 轮次正常推进但三路均无有效距离：Echo 断线、探头损坏、被遮挡。
+// "超时无回波"同样算完成一轮，故采样停滞无法覆盖此种情形。
+// 阈值取 3s（HC-SR04 量程 4m，开阔地长时间三路无回波物理上可能），
+// 任一路恢复有效距离即清零。若场地确实长期三路无回波，可将开关改为 0。
 #define CHASSIS_US_BLIND_REQUIRE    1
 #define CHASSIS_US_BLIND_MS         3000u
 #define CHASSIS_US_BLIND_TICKS      (CHASSIS_US_BLIND_MS / CTRL_TICK_MS)
 
 // ---- IMU ----
-// 底盘速度闭环本身不依赖姿态，姿态只上报；默认不因 IMU 过期而禁止运动，
-// 但会在 flags 里报出来供上位机决策。
+// 速度闭环不依赖姿态，姿态仅上报；默认不因 IMU 过期禁止运动，仅在 flags 中标注
 #define CHASSIS_IMU_REQUIRE         0
 #define CHASSIS_IMU_STALE_MS        1000u
 #define CHASSIS_IMU_STALE_TICKS     (CHASSIS_IMU_STALE_MS / CTRL_TICK_MS)
@@ -107,7 +109,7 @@ typedef struct {
     uint16_t us_min_cm;
     uint8_t  link_alive;
     uint8_t  cmd_ticks_left;
-    uint8_t  us_blind;              // 1 = 三路超声持续无有效回波（本拍判定结果）
+    uint8_t  us_blind;              // 1 = 三路超声均无有效回波（本拍判定）
     uint32_t estop_count;
     uint32_t obstacle_count;
     uint32_t link_lost_count;

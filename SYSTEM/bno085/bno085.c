@@ -128,9 +128,12 @@ static void USART5_Init(void) {
     USART_ITConfig(BNO085_USART, USART_IT_RXNE, ENABLE);
 
     // 配置 NVIC
+    // UART5 抢占优先级须高于 TIM6 控制中断(2)。
+    // 115200 下 1 字节 = 86.8us，F4 USART 只有移位 + RDR 两级缓冲（约 174us）；
+    // 与 TIM6 同级时，控制 ISR 运行期间到达的字节无处可取，超时即 ORE 丢字节。
     NVIC_InitTypeDef NVIC_InitStruct;
     NVIC_InitStruct.NVIC_IRQChannel = UART5_IRQn;
-    NVIC_InitStruct.NVIC_IRQChannelPreemptionPriority = 2;
+    NVIC_InitStruct.NVIC_IRQChannelPreemptionPriority = 1;
     NVIC_InitStruct.NVIC_IRQChannelSubPriority = 1;
     NVIC_InitStruct.NVIC_IRQChannelCmd = ENABLE;
     NVIC_Init(&NVIC_InitStruct);
@@ -179,7 +182,7 @@ void BNO085_ProcessByte(uint8_t byte) {
             if (rx_index < RVC_FRAME_LEN)
                 rx_buf[rx_index++] = byte;
             if (rx_index >= RVC_FRAME_LEN) {
-                // 收满一帧：解析到【非活动槽】，成功后再翻转发布
+                // 收满一帧：解析到非活动槽，成功后再翻转发布
                 uint8_t nxt = (uint8_t)(s_pub_active ^ 1u);
                 if (parse_rvc_frame(rx_buf, &s_pub[nxt])) {
                     s_pub_active = nxt;      // 一次性发布（字节写是原子的）

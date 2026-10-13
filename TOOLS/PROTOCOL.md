@@ -1,4 +1,4 @@
-# STM32 ↔ RDK X5 通信协议 v2
+# GD32 ↔ RDK X5 通信协议 v2
 
 > 唯一权威定义在代码里：
 > - 帧格式/CRC/解析状态机：`SYSTEM/comm/comm_protocol.h`（平台无关）
@@ -162,12 +162,13 @@ AA 55 | len | type | payload... | crc16(LE) | BB
 2. **不要用“目标 0”代替“停车”**：真正停车用 `flags bit0 = 0` 或 `ESTOP_LATCH`。
    固件侧的急停路径是绕过 PID 的（关 PWM + 清方向 + 清 PID），不是把 setpoint 写 0。
 3. **限速**：单帧目标原始值超过 ±2000mm/s 先被夹住，再限幅到
-   `CHASSIS_MAX_WHEEL_MMPS`（默认 500mm/s）。另有加速度斜坡
-   （默认 800mm/s² 加速 / 1500mm/s² 减速）。
+   `CHASSIS_MAX_WHEEL_MMPS`（默认 300mm/s）。另有加速度斜坡
+   （默认 500mm/s² 加速 / 1000mm/s² 减速）。
+   左右目标符号相反（原地转向）时会再等比缩放到 `CHASSIS_PIVOT_SCALE`（默认 50%）。
 4. **反向保护**：目标方向与车轮实际转向相反、且车轮仍在明显转动时，
    固件把目标钳到 0，等车轮慢下来才反向——避免“反向制动/反向驱动”。
-5. **近障碍**：任一路超声有效距离 < `CHASSIS_US_STOP_CM`（默认 25cm）持续 2 拍
-   → `OBSTACLE` 停车；< `CHASSIS_US_SLOW_CM`（默认 60cm）线性限速。
+5. **近障碍**：任一路超声有效距离 < `CHASSIS_US_STOP_CM`（默认 10cm）持续 2 拍
+   → `OBSTACLE` 停车；< `CHASSIS_US_SLOW_CM`（默认 30cm）线性限速。
 6. **无回波 ≠ 传感器坏**：开阔场地下 HC-SR04 本来就不回波，固件按“范围内无障碍”处理，
    传感器真正的失效由“测量轮次完全不推进”判定（`us_stale`）。
 7. **序号检查**：固件丢弃非递增 seq 的命令（只刷新链路存活）。上位机也应检查上行 seq

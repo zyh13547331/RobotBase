@@ -19,10 +19,9 @@ static Comm_UpPayload_t comm_up;    // 上行帧装配缓存
 static volatile uint8_t s_control_ready = 0;
 
 // ============================================================
-//  上电阶段先把功率级置于安全态
-//  从复位到 GPIO 配置完成之间，PWM/方向脚是浮空输入，
-//  驱动器可能把它当成随机电平。所以这里用最快的方式先把
-//  方向脚和 PWM 脚都拉低，后续再由 Timer/Motor 初始化接管。
+//  上电阶段先将功率级置于安全态
+//  复位到 GPIO 配置完成之间 PWM/方向脚为浮空输入，驱动器可能误判，
+//  故先全部拉低，后续由 Timer/Motor 初始化接管。
 // ============================================================
 static void Motor_Pins_SafeState(void)
 {
@@ -64,7 +63,13 @@ static void Motor_Pins_SafeState(void)
 
 void Init(void)
 {
-    // 0) 最早期：把功率级置成安全态（引脚未配置前的浮空窗口）
+    // 0) NVIC 优先级分组：必须在任何 NVIC_Init 之前调用，且只能调一次。
+    //    StdPeriph 的 NVIC_Init 依据 SCB->AIRCR.PRIGROUP 反推优先级位宽；
+    //    PRIGROUP 为复位值 0 时该计算会下溢，导致所有中断 IP 被写成 0（优先级全部失效）。
+    //    分组 2 = 2 位抢占 + 2 位子优先级，与本工程各处 pre 0~3 / sub 0~3 一致。
+    NVIC_PriorityGroupConfig(NVIC_PriorityGroup_2);
+
+    // 1) 最早期：把功率级置成安全态（引脚未配置前的浮空窗口）
     Motor_Pins_SafeState();
 
     delay_init(168);
@@ -84,6 +89,9 @@ void Init(void)
     // 3) 定时器：PWM / 编码器 / 系统时基
     //    Timer_System_Init() 只配时基，不开中断也不启动计数，
     //    真正启动放到本函数最后（见步骤 10）
+    //    先释放 PB4：复位后它被 JTAG(NJTRST) 占用，不释放的话 TIM3_CH1
+    //    永远收不到右编码器 A 相。只关 JTAG-DP，SWD 调试口保留。
+    Timer_FreeJtagPins();
     Timer_PWM_Init();
     Timer_Encoder_Init(ENC_LEFT_TIM, ENC_LEFT_PORT, ENC_LEFT_PIN_CH1, ENC_LEFT_PIN_CH2, ENC_LEFT_AF);
     Timer_Encoder_Init(ENC_RIGHT_TIM, ENC_RIGHT_PORT, ENC_RIGHT_PIN_CH1, ENC_RIGHT_PIN_CH2, ENC_RIGHT_AF);
@@ -224,10 +232,9 @@ static uint8_t ReadIMU(void)
 
 /**
  * @brief  RDK X5 通信任务（主循环调用）
- *         - 每轮都取下行帧交给安全监督器（漏掉就会被判失联 -> 安全停车，这是有意设计）
+ *         - 每轮都取下行帧交给安全监督器（漏掉即被判失联 -> 安全停车，有意设计）
  *         - 上行按 COMM_UP_PERIOD_TICKS 节流（默认 100Hz）
- *         注意：下行在这里解析交付，但【安全判定不在主循环】，
- *         主循环卡住时 Chassis_Update() 会在超时窗口内独立进入安全状态。
+ *         安全判定不在主循环：主循环卡住时 Chassis_Update() 会在超时窗口内独立停车。
  */
 static void Comm_Task(void)
 {

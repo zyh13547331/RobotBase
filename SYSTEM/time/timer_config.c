@@ -11,8 +11,8 @@ static uint16_t GPIO_GetPinSource(uint16_t GPIO_Pin) {
 }
 
 void Timer_PWM_Init(void) {
-    // ========== 左右轮 PWM 整合到同一个 TIM1 ==========
-    // 左轮: TIM1_CH1 -> PA8 ；右轮: TIM1_CH2 -> PE11（接线需将原 PD12 改接 PE11）
+    // ===== 左右轮 PWM 共用 TIM1 =====
+    // 左轮: TIM1_CH1 -> PA8 ；右轮: TIM1_CH2 -> PE11
     PWM_TIM_CLK_EN();
     RCC_AHB1PeriphClockCmd(RCC_AHB1Periph_GPIOA | RCC_AHB1Periph_GPIOE, ENABLE);
 
@@ -45,9 +45,8 @@ void Timer_PWM_Init(void) {
     TIM_OCStruct.TIM_OutputState = TIM_OutputState_Enable;
     TIM_OCStruct.TIM_OCPolarity = TIM_OCPolarity_High;
     TIM_OCStruct.TIM_Pulse = 0;
-    // TIM1/TIM8 为高级定时器，以下 4 个字段必须显式初始化，
-    // 否则 TIM_OCxInit 会把未初始化的栈垃圾值写入 CR2/CCER，
-    // 导致通道（如 CH1）输出被空闲状态配置意外关闭。
+    // TIM1/TIM8 为高级定时器，以下 4 个字段必须显式初始化，否则 TIM_OCxInit
+    // 会把未初始化的栈值写入 CR2/CCER，导致通道输出被空闲状态意外关闭。
     TIM_OCStruct.TIM_OutputNState = TIM_OutputNState_Disable;  // 不使用互补输出
     TIM_OCStruct.TIM_OCNPolarity = TIM_OCNPolarity_High;
     TIM_OCStruct.TIM_OCIdleState = TIM_OCIdleState_Reset;      // 空闲输出低
@@ -66,7 +65,7 @@ void Timer_PWM_Init(void) {
 }
 
 void Timer_Encoder_Init(TIM_TypeDef* TIMx, GPIO_TypeDef* GPIOx, uint16_t pin_ch1, uint16_t pin_ch2, uint8_t AF) {
-    // 使能定时器时钟（编码器模式下定时器必须有时钟才能计数）
+    // 使能定时器时钟（编码器模式下必须有计数时钟）
     if (TIMx == TIM2) RCC_APB1PeriphClockCmd(RCC_APB1Periph_TIM2, ENABLE);
     else if (TIMx == TIM3) RCC_APB1PeriphClockCmd(RCC_APB1Periph_TIM3, ENABLE);
     else if (TIMx == TIM4) RCC_APB1PeriphClockCmd(RCC_APB1Periph_TIM4, ENABLE);
@@ -89,25 +88,56 @@ void Timer_Encoder_Init(TIM_TypeDef* TIMx, GPIO_TypeDef* GPIOx, uint16_t pin_ch1
     GPIO_PinAFConfig(GPIOx, GPIO_GetPinSource(pin_ch1), AF);
     GPIO_PinAFConfig(GPIOx, GPIO_GetPinSource(pin_ch2), AF);
 
-    // 编码器模式。TIM2（左轮）和 TIM3（右轮）方向都反了，
-    // 交换 CH1/CH2 捕获极性来反转计数方向，使电机正转时计数为正。
-    if (TIMx == TIM2 || TIMx == TIM3) {
-        // 左轮/右轮编码器方向反转
-        TIM_EncoderInterfaceConfig(TIMx, TIM_EncoderMode_TI12,
-                                   TIM_ICPolarity_Falling, TIM_ICPolarity_Rising);
-    } else {
-        TIM_EncoderInterfaceConfig(TIMx, TIM_EncoderMode_TI12,
-                                   TIM_ICPolarity_Rising, TIM_ICPolarity_Rising);
+    // ---- 编码器计数方向：左右各自取值 ----
+    // TI12 模式下反转一路才等于反转计数方向，两轮 A/B 相序硬件上不保证一致，
+    // 故不能对 TIM2/TIM3 强加同一设置。
+    {
+        uint8_t invert = 0u;
+
+        if (TIMx == ENC_LEFT_TIM) {
+            invert = (ENC_LEFT_INVERT != 0) ? 1u : 0u;
+        } else if (TIMx == ENC_RIGHT_TIM) {
+            invert = (ENC_RIGHT_INVERT != 0) ? 1u : 0u;
+        }
+
+        if (invert) {
+            // 反相 CH1（Falling/Rising）：计数方向与 Rising/Rising 相反
+            TIM_EncoderInterfaceConfig(TIMx, TIM_EncoderMode_TI12,
+                                       TIM_ICPolarity_Falling, TIM_ICPolarity_Rising);
+        } else {
+            TIM_EncoderInterfaceConfig(TIMx, TIM_EncoderMode_TI12,
+                                       TIM_ICPolarity_Rising, TIM_ICPolarity_Rising);
+        }
     }
     TIM_SetCounter(TIMx, 0);
     TIM_Cmd(TIMx, ENABLE);
 }
 
+// ============================================================
+//  释放 JTAG 占用的引脚（PB3 / PB4 / PA15）
+//  PB4 复位后为 NJTRST，被 JTAG 控制器占用；不禁用 JTAG 则 TIM3_CH1 收不到
+//  右编码器 A 相。写 SWJ_CFG=010 只关 JTAG-DP，SWD 保持可用。
+//  本工程裁剪过的 StdPeriph 无 GPIO_PinRemapConfig，故直接写寄存器。
+// ============================================================
+void Timer_FreeJtagPins(void) {
+    RCC_APB2PeriphClockCmd(RCC_APB2Periph_SYSCFG, ENABLE);
+
+    // SYSCFG_MEMRMP[26:24] = SWJ_CFG
+    //   000 = 全 SWJ（复位默认）；010 = 关 JTAG-DP、保留 SW-DP；100 = 全关
+    // SWJ_CFG 为只写位，读回恒为 0，故读改写低 24 位安全。
+    {
+        uint32_t tmp = SYSCFG->MEMRMP;
+        tmp &= ~(0x7u << 24);
+        tmp |=  (0x2u << 24);
+        SYSCFG->MEMRMP = tmp;
+    }
+}
+
 // ===== 系统控制定时器（TIM6）=====
-// 分两段，避免"定时器已开始跑、电机句柄/PID 还没初始化"的窗口期：
-//   Timer_System_Init()  只写时基寄存器 + 开时钟。此时 CNT 未启动、中断未开、NVIC 未开。
-//   Timer_System_Start() 清 UIF -> 开更新中断 -> 开 NVIC -> 启动计数。
-//            必须在电机句柄、PID、安全状态全部初始化完成之后调用。
+// 分两段，避开"定时器已跑、电机句柄/PID 未初始化"的窗口期：
+//   Timer_System_Init()  只写时基 + 开时钟（CNT 未启、中断/NVIC 未开）
+//   Timer_System_Start() 清 UIF -> 开更新中断 -> 开 NVIC -> 启动计数
+//   必须在电机句柄、PID、安全状态初始化完成后调用
 
 static volatile uint32_t s_tick_last_cyc   = 0;
 static volatile uint32_t s_tick_cycles     = 0;   // 最近一次中断间隔（HCLK 周期数）
@@ -124,20 +154,20 @@ void Timer_System_Init(void) {
     TIM_BaseStruct.TIM_CounterMode = TIM_CounterMode_Up;
     TIM_TimeBaseInit(SYS_TIM, &TIM_BaseStruct);
 
-    // TIM_TimeBaseInit 会立即产生一次更新事件并把 UIF 置位。
-    // 这里先清干净，但此时中断尚未使能，不会进 ISR。
+    // TIM_TimeBaseInit 会立即产生一次更新事件并置 UIF；此处先清干净，
+    // 此时中断未使能，不会进 ISR
     TIM_ClearITPendingBit(SYS_TIM, TIM_IT_Update);
     TIM_SetCounter(SYS_TIM, 0);
     // 注意：不在这里 TIM_Cmd，也不开中断/NVIC
 }
 
 void Timer_System_Start(void) {
-    // 再次清 UIF：从 Init 到现在可能有时间流逝导致 UIF 又被置位
+    // 再次清 UIF：从 Init 到现在可能又有更新事件把 UIF 置位
     TIM_ClearITPendingBit(SYS_TIM, TIM_IT_Update);
 
     TIM_ITConfig(SYS_TIM, TIM_IT_Update, ENABLE);
 
-    // 配置 NVIC 中断优先级（必须用 NVIC_Init，仅 NVIC_EnableIRQ 不会生效）
+    // 配置 NVIC 优先级（必须用 NVIC_Init，仅 NVIC_EnableIRQ 不会配置优先级）
     NVIC_InitTypeDef NVIC_InitStruct;
     NVIC_InitStruct.NVIC_IRQChannel = SYS_TIM_IRQn;
     NVIC_InitStruct.NVIC_IRQChannelPreemptionPriority = 2;
@@ -150,8 +180,8 @@ void Timer_System_Start(void) {
     TIM_Cmd(SYS_TIM, ENABLE);
 }
 
-// 由 TIM6 ISR 每拍调用（放在 ISR 入口最前面），用 DWT 周期计数实测中断间隔。
-// 这是"用示波器量周期"的等价手段：期望值 = SystemCoreClock * CTRL_DT_S。
+// 由 TIM6 ISR 每拍调用（ISR 入口最前），用 DWT 周期计数实测中断间隔，
+// 等价于用示波器量周期：期望值 = SystemCoreClock * CTRL_DT_S。
 void Timer_TickHook(void) {
     uint32_t now;
     if ((DWT->CTRL & DWT_CTRL_CYCCNTENA_Msk) == 0u) return;   // DWT 未使能则跳过
