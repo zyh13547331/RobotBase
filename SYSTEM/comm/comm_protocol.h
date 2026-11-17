@@ -13,7 +13,7 @@
 //    多字节字段一律小端
 //
 //  ------------------------------------------------------------------
-//  上行 0x01 (STM32 -> X5, 100Hz)：COMM_UP_LEN = 57
+//  上行 0x01 (STM32 -> X5, 100Hz)：COMM_UP_LEN = 60
 //   off size 字段            说明
 //    4   2  seq             帧序号，每帧 +1，回绕
 //    6   4  t_ms            系统运行时间(ms)，32 位
@@ -38,8 +38,10 @@
 //   49   1  imu_age         IMU 数据年龄 ×10ms，0xFF=从未更新
 //   50   2  rx_err_cnt      下行解析错误计数（低16位）
 //   52   2  tx_drop_cnt     上行整帧被丢弃数（低16位）
-//   54   2  crc16
-//   56   1  tail = 0xBB
+//   54   2  batt_mv         电池电压 mV (u16)，0=采样未就绪/失败
+//   56   1  batt_pct        电量百分比 0~100，0xFF=未知
+//   57   2  crc16
+//   59   1  tail = 0xBB
 //
 //  ------------------------------------------------------------------
 //  下行 0x02 (X5 -> STM32)：COMM_DOWN_LEN = 19
@@ -59,7 +61,7 @@
 #define COMM_TYPE_UP            0x01
 #define COMM_TYPE_DOWN          0x02
 
-#define COMM_UP_LEN             57
+#define COMM_UP_LEN             60
 #define COMM_DOWN_LEN           19
 
 // ---- 下行命令位 ----
@@ -116,6 +118,8 @@ typedef struct {
     uint8_t  imu_age;
     uint16_t rx_err_cnt;
     uint16_t tx_drop_cnt;
+    uint16_t batt_mv;           // mV, 0 = 未就绪
+    uint8_t  batt_pct;          // 0~100, 0xFF = 未知
 } Comm_UpPayload_t;
 
 // 编码（返回整帧长度；out_size 不足返回 0）。

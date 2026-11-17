@@ -37,8 +37,8 @@ CHASSIS_H = os.path.join(ROOT, "SYSTEM", "safety", "chassis.h")
 #  黄金向量（与 SYSTEM/comm/comm_protocol.c 中的 s_up_golden/s_down_golden 同源）
 # ======================================================================
 GOLDEN_UP_HEX = (
-    "AA5539010100E80300000203640000009CFFFFFF7B0038FE15030A001400FFFF030109"
-    "0000E3420000BA410000484100010200000000BDF5BB"
+    "AA553C010100E80300000203640000009CFFFFFF7B0038FE15030A001400FFFF030109"
+    "0000E3420000BA410000484100010200000000E02E4B65ADBB"
 )
 GOLDEN_DOWN_HEX = "AA55130207000114FA00000006FFFFFFE3E9BB"
 
@@ -54,6 +54,7 @@ def _up_payload_kwargs():
         longitude=113.5, latitude=23.25, altitude=12.5,
         fault_code=0, reset_reason=1, imu_age_10ms=2,
         rx_err_cnt=0, tx_drop_cnt=0,
+        batt_mv=12000, batt_pct=75,
     )
 
 
@@ -105,9 +106,9 @@ class TestCrc(unittest.TestCase):
 
 class TestFraming(unittest.TestCase):
     def test_lengths(self):
-        self.assertEqual(P.UP_LEN, 57)
+        self.assertEqual(P.UP_LEN, 60)
         self.assertEqual(P.DOWN_LEN, 19)
-        self.assertEqual(P.UP_PAYLOAD_LEN, 50)
+        self.assertEqual(P.UP_PAYLOAD_LEN, 53)
         self.assertEqual(P.DOWN_PAYLOAD_LEN, 12)
 
     def test_golden_up(self):
@@ -143,6 +144,9 @@ class TestFraming(unittest.TestCase):
         self.assertEqual(f.fault_code, 0)
         self.assertEqual(f.reset_reason, 1)
         self.assertTrue(f.motion_allowed)
+        self.assertEqual(f.batt_mv, 12000)
+        self.assertAlmostEqual(f.batt_voltage_v, 12.0, places=6)
+        self.assertEqual(f.batt_percent, 75)
 
     def test_us_age_never_updated(self):
         f = P.parse_up(P.build_up(us_age_10ms=0xFF))

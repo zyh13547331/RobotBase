@@ -44,7 +44,8 @@ typedef struct {
 
 void    Wheel_Init(WheelCtrl_t *w, Motor_HandleTypeDef *motor, PID_HandleTypeDef *pid);
 void    Wheel_SafeStop(WheelCtrl_t *w);                 // 立即安全停车 + 清 PID + 保持静默
-void    Wheel_Update(WheelCtrl_t *w, float setpoint);    // 每控制拍调用一次
+void    Wheel_UpdateMeasurement(WheelCtrl_t *w);         // 仅采样编码器并刷新 speed/speed_filt
+void    Wheel_Update(WheelCtrl_t *w, float setpoint);    // 每控制拍调用一次（内含测速）
 float   Wheel_GetSpeed(const WheelCtrl_t *w);
 uint8_t Wheel_IsSafeStopped(const WheelCtrl_t *w);
 

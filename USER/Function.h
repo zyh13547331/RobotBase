@@ -11,6 +11,7 @@
 #include "delay.h"
 #include "gps.h"
 #include "comm.h"          // RDK X5 二进制通信（USART2）
+#include "power_mon.h"     // 电池电压(PA4/ADC1_IN4) + GPS 电源(PA15)
 #include "chassis.h"       // 底盘安全监督器
 #include "fault_log.h"     // 故障记录 / 复位原因 / IWDG
 #include "perf_mon.h"      // ISR 耗时 / 栈水位

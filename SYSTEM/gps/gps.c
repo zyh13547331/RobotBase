@@ -13,7 +13,8 @@
 #include "gps.h"
 #include "timer_config.h"   // time_ms
 #include <string.h>
-#include <stdlib.h>
+// 不用 stdlib.h：解析全部走本文件的整数实现，避免链接 atof/atoi/strtod
+// （约 7KB 库代码）并消除其对非法字段静默返回 0.0 的问题。
 
 #define GPS_BUF_SIZE     96      // 单行最大长度（NMEA 标准 82，留余量）
 #define GPS_QUEUE_DEPTH  4       // 行队列深度
@@ -198,9 +199,12 @@ static uint8_t nmea_checksum_ok(const char *s) {
     }
     if (*s != '*') return 0u;           // 没有校验和字段，直接丢弃
     s++;
+    // 必须先判 hi：若 '*' 正好是行尾，s[0] 为 '\0'，此时读 s[1] 会越过
+    // 行缓冲末尾（数组长 GPS_BUF_SIZE，合法下标 0..GPS_BUF_SIZE-1）。
     hi = hexval(s[0]);
+    if (hi < 0) return 0u;
     lo = hexval(s[1]);
-    if (hi < 0 || lo < 0) return 0u;
+    if (lo < 0) return 0u;
 
     return (sum == (uint8_t)(((uint8_t)hi << 4) | (uint8_t)lo)) ? 1u : 0u;
 }
@@ -226,18 +230,119 @@ static uint8_t nmea_split(char *buf, char **fields, uint8_t max_fields) {
     return n;
 }
 
-// 浮点有限性与范围检查：拒绝 NaN/Inf/离谱值
-static uint8_t float_ok(float v, float lo, float hi) {
-    if (v != v) return 0u;              // NaN
-    if (v < lo || v > hi) return 0u;
+// 整数解析：无符号十进制，out_digits 可为 0。
+// 失败（无数字、溢出、非法字符）返回 0 且 *out 不被修改；
+// 成功时 *pp 停在第一个未被消费的字符上。
+static uint8_t parse_uint(const char **pp, uint32_t *out) {
+    const char *p = *pp;
+    uint32_t    v = 0u;
+    uint8_t     digits = 0u;
+
+    while (*p >= '0' && *p <= '9') {
+        if (digits >= 9u) return 0u;            // 9 位十进制必然溢出 32 位
+        v = v * 10u + (uint32_t)(*p - '0');
+        p++;
+        digits++;
+    }
+    if (digits == 0u) return 0u;
+    *out = v;
+    *pp  = p;
     return 1u;
 }
 
-// NMEA ddmm.mmmm -> 十进制度
-static float nmea_to_deg(const char *tok) {
-    float v = (float)atof(tok);
-    int   d = (int)(v / 100.0f);
-    return (float)d + (v - (float)d * 100.0f) / 60.0f;
+// 定点小数：整数部分 + '.' + 最多 frac_max 位小数，结果 ×1000（毫单位）。
+// 例：("12.5", 3) -> 12500；("12.5678", 3) -> 12567（多余位截断）。
+// 不接受空整数部分，也不接受 0.00 之外的纯小数写法。
+static uint8_t parse_milli(const char **pp, uint32_t *out, uint8_t frac_max) {
+    const char *p = *pp;
+    uint32_t    ip = 0u;
+    uint32_t    fp = 0u;
+    uint8_t     fd = 0u;
+
+    if (!parse_uint(&p, &ip)) return 0u;
+
+    if (*p == '.') {
+        p++;
+        while (*p >= '0' && *p <= '9') {
+            if (fd < frac_max) {                // 超出精度的小数位直接丢弃
+                fp = fp * 10u + (uint32_t)(*p - '0');
+                fd++;
+            }
+            p++;
+        }
+        if (fd == 0u) return 0u;                // 小数点后必须有数字
+    }
+    while (fd < frac_max) {                     // 补零到固定 3 位
+        fp *= 10u;
+        fd++;
+    }
+    *out = ip * 1000u + fp;
+    *pp  = p;
+    return 1u;
+}
+
+// 纬度/经度字段：ddmm.mmm / dddmm.mmm（前导零可省略）。
+// 成功返回 1 并把"微度"(1e-6 度 ≈ 0.11m) 写入 *out_micro_deg。做三项校验：
+//   1) 字段只能由数字与一个小数点组成（吃满整个 token）
+//   2) 整数位数字个数 = deg_digits+2（度）、deg_digits+3（度前导零省略）
+//      注意必须按"从右往左"切分：NMEA 允许省略度前导零，例如
+//      "5960.000" 是 59°60′（非法），而不是 596°0′。
+//   3) 分必须 < 60，度必须 <= 90 / 180
+static uint8_t nmea_coord(const char *tok, uint8_t deg_digits, int32_t *out_micro_deg) {
+    const char *p = tok;
+    uint32_t    ip = 0u;
+    uint32_t    fp = 0u;                        // 小数位，最多 6 位 -> 1e-6 分
+    uint8_t     fd = 0u;
+    uint32_t    micro_min, deg, mil, total, div, q;
+    uint8_t     intdigits = 0u;
+
+    if (parse_uint(&p, &ip) == 0u) return 0u;
+    {
+        const char *q = tok;
+        while (*q >= '0' && *q <= '9') { intdigits++; q++; }
+    }
+    if (*p == '.') {
+        p++;
+        // 取 6 位小数（1e-6 分 ≈ 0.0019m），远超 NMEA 实际精度且不丢信息
+        while (*p >= '0' && *p <= '9') {
+            if (fd < 6u) { fp = fp * 10u + (uint32_t)(*p - '0'); fd++; }
+            p++;
+        }
+        if (fd == 0u) return 0u;                // 小数点后必须有数字
+    }
+    if (*p != '\0') return 0u;                  // 有残留字符 => 字段不合法
+    if (intdigits < (uint8_t)(deg_digits + 2u) || intdigits > (uint8_t)(deg_digits + 3u)) return 0u;
+    while (fd < 6u) { fp *= 10u; fd++; }        // 补齐到 6 位小数
+
+    // 整数位按"度 + 末尾两位分"从右往左切分：分恒为最低 2 位十进制。
+    // 注意 NMEA 允许省略度前导零，所以必须按位数切分而不是固定除以 100：
+    //   "5960.000" (4 位) = 59 度 60 分 -> 非法；如按固定 100 切会得到 5960 度。
+    div = 100u;                                 // 末两位恒为"分"
+    if (intdigits == (uint8_t)(deg_digits + 3u)) div *= 10u;   // 度前导零被省略
+    deg = ip / div;                             // 高位 -> 度
+    mil = ip % 100u;                            // 末两位 -> 整分
+    micro_min = mil * 1000000u + fp;            // 微分 = 整分*1e6 + 小数分
+    if (micro_min >= 60000000u) return 0u;      // 分必须 < 60（60*1e6 微分）
+    // 注意：范围必须按"换算后的总值"判定，只看整度会放过 90°00.001′ 这类越界值
+    // （deg=90 通过 deg>90 检查，但加上分以后已经超过 90°）。
+    if (deg_digits == 2u && deg > 90u)  return 0u;
+    if (deg_digits == 3u && deg > 180u) return 0u;
+
+    // 微分 -> 微度，四舍五入，全程整数。
+    // 单位推导：micro_min 以 1e-6 分为单位，1 分 = 1/60 度，
+    //   故 (1e-6 分)/60 = 1e-6 度 = 1 微度，即 分->微度 恰好是 micro_min/60。
+    // 先取整、再对余数 r(<60) 做一次"过半进位"，等效于对 micro_min/60 四舍五入，
+    // 且避免 micro_min*1e6 溢出 32 位。
+    q = micro_min / 60u;                        // 微度（整数部分）
+    if ((micro_min % 60u) >= 30u) q++;          // 余数过半 -> 进位 1 微度
+    total = deg * 1000000u + q;
+
+    // 最终范围校验（微度）：纬度 ±90°、经度 ±180°
+    if (deg_digits == 2u && total > 90000000u)  return 0u;
+    if (deg_digits == 3u && total > 180000000u) return 0u;
+
+    *out_micro_deg = (int32_t)total;
+    return 1u;
 }
 
 // 语句类型判断：必须在句首匹配，避免 strstr 在中间命中
@@ -271,25 +376,40 @@ static uint8_t GPS_ParseLine(char *line) {
     }
 
     if (is_gga) {
-        float lat = 0.0f, lon = 0.0f, alt = 0.0f;
-        uint8_t have_lat = 0u, have_lon = 0u;
-        int   fix = 0, sat = 0;
+        // 全部用整数解析：避免 atof/atoi 把 "abc" 静默变成 0.0 后通过校验，
+        // 从而把 (0,0) 当成有效定位上报（同时省掉 strtod/scanf_fp 约 7KB 库代码）。
+        int32_t lat_ud = 0, lon_ud = 0, alt_dm = 0;   // 微度 / 分米
+        uint8_t have_lat = 0u, have_lon = 0u, have_alt = 0u;
+        uint32_t u = 0u;
+        int     fix = 0, sat = 0;
 
-        // 纬度/经度：必须同时有数值和有 N/S/E/W 方向字段
+        // 纬度/经度：必须同时有合法数值和有 N/S/E/W 方向字段
+        // 单位为毫度：纬度 ±90.000000° = ±90000000，经度 ±180.000000° = ±180000000
         if (n > 5u && s_fields[2][0] != '\0' && s_fields[3][0] != '\0') {
-            lat = nmea_to_deg(s_fields[2]);
-            if (s_fields[3][0] == 'S' || s_fields[3][0] == 's') lat = -lat;
-            have_lat = float_ok(lat, -90.0f, 90.0f);
+            if (nmea_coord(s_fields[2], 2u, &lat_ud)) {
+                if (s_fields[3][0] == 'S' || s_fields[3][0] == 's') lat_ud = -lat_ud;
+                have_lat = (lat_ud >= -90000000 && lat_ud <= 90000000) ? 1u : 0u;
+            }
         }
         if (n > 5u && s_fields[4][0] != '\0' && s_fields[5][0] != '\0') {
-            lon = nmea_to_deg(s_fields[4]);
-            if (s_fields[5][0] == 'W' || s_fields[5][0] == 'w') lon = -lon;
-            have_lon = float_ok(lon, -180.0f, 180.0f);
+            if (nmea_coord(s_fields[4], 3u, &lon_ud)) {
+                if (s_fields[5][0] == 'W' || s_fields[5][0] == 'w') lon_ud = -lon_ud;
+                have_lon = (lon_ud >= -180000000 && lon_ud <= 180000000) ? 1u : 0u;
+            }
         }
 
-        if (n > 6u && s_fields[6][0] != '\0') fix = atoi(s_fields[6]);
-        if (n > 7u && s_fields[7][0] != '\0') sat = atoi(s_fields[7]);
-        if (n > 9u && s_fields[9][0] != '\0') alt = (float)atof(s_fields[9]);
+        if (n > 6u) { const char *pf = s_fields[6]; if (parse_uint(&pf, &u)) fix = (int)u; }
+        if (n > 7u) { const char *ps = s_fields[7]; if (parse_uint(&ps, &u)) sat = (int)u; }
+        if (n > 9u && s_fields[9][0] != '\0') {
+            const char *pa = s_fields[9];
+            int neg = 0;
+            if (*pa == '-') { neg = 1; pa++; } else if (*pa == '+') { pa++; }
+            if (parse_milli(&pa, &u, 1u)) {          // 海拔取到 0.1m
+                alt_dm = (int32_t)u;
+                if (neg) alt_dm = -alt_dm;
+                have_alt = (alt_dm >= -5000 && alt_dm <= 100000) ? 1u : 0u;
+            }
+        }
 
         if (fix < 0 || fix > 8 || sat < 0 || sat > 64) {
             if (s_bad_fmt < 0xFFFFu) s_bad_fmt++;
@@ -300,11 +420,11 @@ static uint8_t GPS_ParseLine(char *line) {
         gps_data.fix = (uint8_t)fix;
         gps_data.sat_num = (uint8_t)sat;
         if (have_lat && have_lon) {
-            gps_data.latitude = lat;
-            gps_data.longitude = lon;
+            gps_data.latitude  = (float)lat_ud * 0.000001f;   // 微度 -> 度
+            gps_data.longitude = (float)lon_ud * 0.000001f;
         }
-        if (float_ok(alt, -500.0f, 10000.0f)) {
-            gps_data.altitude = alt;
+        if (have_alt) {
+            gps_data.altitude = (float)alt_dm * 0.1f;         // 分米 -> 米
         }
         gps_data.data_valid = (fix > 0 && have_lat && have_lon) ? 1u : 0u;
 
@@ -318,13 +438,18 @@ static uint8_t GPS_ParseLine(char *line) {
 
     // ---- RMC：提供速度/航向，并可交叉校验定位有效性 ----
     if (n > 8u) {
+        uint32_t u = 0u;
         if (s_fields[7][0] != '\0') {
-            float spd = (float)atof(s_fields[7]);
-            if (float_ok(spd, 0.0f, 1000.0f)) gps_data.speed = spd;
+            const char *ps = s_fields[7];
+            if (parse_milli(&ps, &u, 3u) && u <= 1000000u) {        // 节，≤1000
+                gps_data.speed = (float)u * 0.001f;
+            }
         }
         if (s_fields[8][0] != '\0') {
-            float crs = (float)atof(s_fields[8]);
-            if (float_ok(crs, 0.0f, 360.0f)) gps_data.course = crs;
+            const char *pc = s_fields[8];
+            if (parse_milli(&pc, &u, 3u) && u <= 360000u) {         // 度，≤360
+                gps_data.course = (float)u * 0.001f;
+            }
         }
     }
     // RMC 第 2 字段 A=有效 V=无效

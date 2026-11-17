@@ -34,7 +34,7 @@
 | 接口 | USART2，`PA2 = GD32 TX → X5 RX`，`PA3 = GD32 RX ← X5 TX` |
 | 电气 | TTL 3.3V，**必须共地**；线不宜过长、远离动力线（长线/强干扰需考虑 RS-485 或隔离） |
 | 参数 | **115200 8N1，无流控** |
-| 上行 | 100 Hz，57 字节/帧 ≈ 5.7 kB/s |
+| 上行 | 100 Hz，60 字节/帧 ≈ 6.0 kB/s |
 | 下行 | 建议 20~50 Hz，19 字节/帧 |
 | 带宽占用 | 115200 8N1 容量 11.52 kB/s，实际占用 **约 50~58%** |
 
@@ -70,7 +70,7 @@ AA 55 | len | type | payload... | crc16(LE) | BB
   范围 = `frame[2 : len-3]`
 - 多字节**小端**
 
-### 2.1 上行 0x01（STM32 → X5，57 字节，100 Hz）
+### 2.1 上行 0x01（STM32 → X5，60 字节，100 Hz）
 
 | off | size | 字段 | 类型 | 说明 / X5 侧用法 |
 |----:|----:|------|------|------|
@@ -97,8 +97,10 @@ AA 55 | len | type | payload... | crc16(LE) | BB
 | 49 | 1 | `imu_age` | u8 | IMU 数据年龄 ×10ms，`0xFF` = 从未更新 |
 | 50 | 2 | `rx_err_cnt` | u16 | **固件侧**下行解析错误累计 |
 | 52 | 2 | `tx_drop_cnt` | u16 | 固件侧上行整帧丢弃数（带宽不够时增长） |
-| 54 | 2 | `crc16` | — | 范围 `[2:54]` |
-| 56 | 1 | `tail` | — | `0xBB` |
+| 54 | 2 | `batt_mv` | u16 | 电池电压 mV，0 = 采样未就绪 |
+| 56 | 1 | `batt_pct` | u8 | 电量 0~100，`0xFF` = 未知 |
+| 57 | 2 | `crc16` | — | 范围 `[2:57]` |
+| 59 | 1 | `tail` | — | `0xBB` |
 
 > `rx_err_cnt` 是**固件**统计：它增长说明**你发出去的帧有问题**（CRC/长度/帧尾）。
 > `tx_drop_cnt` 增长说明下行太密或上行拥塞。
@@ -211,14 +213,15 @@ from x5_protocol import (
 | 函数 | 说明 |
 |---|---|
 | `build_down(seq, target_left=0, target_right=0, flags=0, ttl_10ms=0) -> bytes` | 构造 19 字节下行帧 |
-| `parse_up(raw) -> UpFrame \| None` | 解析 57 字节上行帧，任何校验失败返回 `None` |
+| `parse_up(raw) -> UpFrame \| None` | 解析 60 字节上行帧，任何校验失败返回 `None` |
 | `parse_down(raw) -> DownCmd \| None` | 解析下行帧（回环/自测用） |
 | `FrameStreamParser("up")` | 字节流增量解析器，**与固件同一状态机**；`.feed(chunk)` 返回合法帧列表；`.mid_frame` 判断是否半帧；统计字段 `stat_ok/stat_crc_err/stat_len_err/stat_type_err/stat_tail_err` |
 | `seq_is_newer(last, seq) -> bool` | 与固件 `CommSeq_IsNewer()` 一致的 16 位回绕比较 |
 
 `UpFrame` 字段：`seq, t_ms, state, flags, speed_left, speed_right, yaw, pitch, roll,
 us_left, us_center, us_right, us_age_10ms, gps_fix, gps_sat, longitude, latitude, altitude,
-fault_code, reset_reason, imu_age_10ms, rx_err_cnt, tx_drop_cnt`
+fault_code, reset_reason, imu_age_10ms, rx_err_cnt, tx_drop_cnt,
+batt_mv, batt_pct`
 属性：`.state_name` `.flag_names` `.us_age_ms`（`None`=从未更新） `.imu_age_ms` `.motion_allowed`
 
 ### 4.2 `rdk_x5_comm.py` 的 `Stm32Link`（现成的收发线程）
@@ -449,6 +452,41 @@ class ChassisDriver(Node):
 > 用 `MultiThreadedExecutor` 时，串口 `read()` 已放在独立线程而**不占用回调线程**，
 > 所以不会把 `cmd_vel` 回调卡住 —— 这是这套结构的关键点。
 
+### 5.5 电池监视（`/battery_state` + `/diagnostics`）
+
+`UpFrame` 已解出 `batt_mv` / `batt_pct`，另有 `batt_voltage_v`、`batt_percent`、
+`batt_text` 三个便捷属性。发标准话题即可，不要自造消息：
+
+```python
+from sensor_msgs.msg import BatteryState
+
+def publish_battery(self, f, stamp):
+    msg = BatteryState()
+    msg.header.stamp = stamp
+    msg.header.frame_id = 'base_link'
+    v, p = f.batt_voltage_v, f.batt_percent      # None = 未就绪 / 未知
+    msg.present = v is not None                  # batt_mv == 0 时为 False
+    msg.voltage = float('nan') if v is None else v
+    msg.percentage = float('nan') if p is None else p / 100.0
+    msg.power_supply_technology = BatteryState.POWER_SUPPLY_TECHNOLOGY_LION
+    msg.power_supply_health = (BatteryState.POWER_SUPPLY_HEALTH_GOOD
+                               if msg.present else BatteryState.POWER_SUPPLY_HEALTH_UNKNOWN)
+    self.pub_batt.publish(msg)
+```
+
+不建议做到 100Hz：电池是秒级物理量，1Hz 足够，还省 DDS 序列化开销。
+
+`/diagnostics` 里同时给 `batt_mv`（原始 mV）、`batt_v`（V）、`batt_pct`（%），
+便于 `rqt_robot_monitor` 与 `ros2 topic echo` 直接读。
+
+> ⚠ 三个前提：`BATT_VDIV_RATIO` 与实际分压电阻一致、`BATT_EMPTY_MV/FULL_MV`
+> 与实际电池匹配、满电时分压后不超过 ADC 的 3.3V 量程。任一项不对，电压可能
+> 正确但百分比恒 0/100%。
+
+GPS 电源（PA15 `GPSON_OFF`）由固件启动时固定使能，协议**没有**开关命令，也
+不上报该引脚状态；判断 GPS 是否工作请看 `gps_fix` / `gps_sat`，不要试图从
+遥测帧里找电源位。
+
 ---
 
 ## 6. ✅ X5 侧必须自己实现的保护（清单）
@@ -484,7 +522,7 @@ class ChassisDriver(Node):
 | 8 | **`ttl_10ms` 填太大** | 旧命令继续生效 | 保持 0（默认 200ms）或 ≤20 |
 | 9 | **用"目标 0"当停车** | 低速时残留抖动 / 反向驱动 | 用 `ENABLE` 清零（软停车）或 `ESTOP_LATCH` |
 | 10 | **忽视 `reset_reason=3(IWDG)`** | 反复莫名复位 | 捕获并打日志，查固件卡死 |
-| 11 | **一次发超大目标** | 被固件裁剪，行为与预期不符 | 上位机自己限幅到 ±500 |
+| 11 | **一次发超大目标** | 被固件裁剪，行为与预期不符 | 上位机自己限幅到 ±`CHASSIS_MAX_WHEEL_MMPS`（当前 300） |
 | 12 | **半帧/坏帧导致永久失步** | 解不出帧 | 用 `FrameStreamParser`（已处理重同步），别手写 `find(b'\xAA\x55')` 切片 |
 
 ---

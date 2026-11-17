@@ -88,6 +88,18 @@ void Timer_Encoder_Init(TIM_TypeDef* TIMx, GPIO_TypeDef* GPIOx, uint16_t pin_ch1
     GPIO_PinAFConfig(GPIOx, GPIO_GetPinSource(pin_ch1), AF);
     GPIO_PinAFConfig(GPIOx, GPIO_GetPinSource(pin_ch2), AF);
 
+    // ---- 时基：PSC=0，ARR 取满量程（TIM2 为 32 位）----
+    // 复位后 ARR 虽是满量程，但显式写入可避免被其它代码改过后静默失效。
+    {
+        TIM_TimeBaseInitTypeDef tb;
+        TIM_TimeBaseStructInit(&tb);
+        tb.TIM_Prescaler     = 0;
+        tb.TIM_Period        = (TIMx == TIM2 || TIMx == TIM5) ? 0xFFFFFFFFu : 0xFFFFu;
+        tb.TIM_ClockDivision = TIM_CKD_DIV1;
+        tb.TIM_CounterMode   = TIM_CounterMode_Up;
+        TIM_TimeBaseInit(TIMx, &tb);
+    }
+
     // ---- 编码器计数方向：左右各自取值 ----
     // TI12 模式下反转一路才等于反转计数方向，两轮 A/B 相序硬件上不保证一致，
     // 故不能对 TIM2/TIM3 强加同一设置。
@@ -109,6 +121,15 @@ void Timer_Encoder_Init(TIM_TypeDef* TIMx, GPIO_TypeDef* GPIOx, uint16_t pin_ch1
                                        TIM_ICPolarity_Rising, TIM_ICPolarity_Rising);
         }
     }
+
+    // 输入滤波 + 使能两个捕获通道。
+    // StdPeriph 的 TIM_EncoderInterfaceConfig 只配 CC1S/CC2S/SMS 与极性，
+    // 不会置 CC1E/CC2E；不补这一步时部分器件（含 GD32）输入通道不工作。
+    // IC1F/IC2F = 0x6：f_DTS/16、N=6，兼顾履带电机编码器的噪声。
+    TIMx->CCMR1 = (uint16_t)((TIMx->CCMR1 & ~((0xFu << 4) | (0xFu << 12)))
+                             | (0x6u << 4) | (0x6u << 12));
+    TIMx->CCER |= 0x0011u;      // CC1E | CC2E
+
     TIM_SetCounter(TIMx, 0);
     TIM_Cmd(TIMx, ENABLE);
 }

@@ -8,11 +8,12 @@
 // ===== 控制模式开关 =====
 // 1: 开环测试模式（固定 PWM 转动/手动标定）
 // 0: PID 闭环模式（TIM6 中断执行 PID 闭环控制）
-#define OPEN_LOOP_TEST      1
+#define OPEN_LOOP_TEST      0
 
 // 开环测试参数
 #define OPEN_LOOP_PWM       300    // 开环测试 PWM 占空比 (0~PWM_TIM_ARR)
-#define OPEN_LOOP_DIR       1       // 1: 正转, -1: 反转
+#define OPEN_LOOP_LEFT_DIR  1       // 左轮：-1 反转，1 正转
+#define OPEN_LOOP_RIGHT_DIR 1       // 右轮：-1 反转，1 正转
 
 // ===== 控制周期（全工程唯一真值）=====
 // 时钟推导（F407, HSE=8MHz, PLL_M=8, PLL_N=336, PLL_P=2）：
@@ -84,8 +85,10 @@ extern volatile uint32_t time_ms;
 //   轮朝后转 且 计数递增  -> 电机 dir1/dir2 接反，需对调该轮 DIR 引脚宏
 // 注：INVERT 描述的是“该 TIM 通道 + 所接编码器”需要的极性，故左右轮接线互换后
 //     这两个值不变，跟着物理轮子走。
-#define ENC_LEFT_INVERT     1
-#define ENC_RIGHT_INVERT    0
+// 2026-10-19 GD32 实测（开环 dir=+1、PWM=300）：两轮均朝车头转，
+// 但 TIM3/TIM2 计数递减 → 两路输入极性都需反相（原 1/0 作废）。
+#define ENC_LEFT_INVERT     0
+#define ENC_RIGHT_INVERT    1
 
 // 4. 系统定时器（CTRL_TICK_MS 中断）
 #define SYS_TIM             TIM6
@@ -124,15 +127,21 @@ uint32_t Timer_GetMeasuredTickCount(void);
 // void Timer_Extra_Init(void); // 如需额外定时器
 
 // 电机方向引脚
+// 2026-10 实测标定（接线：左 PB12/PB13、右 PB14/PB15，电机镜像安装）：
+//   引脚原始接法下，dir=+1 时两轮朝向不满足"都朝车头"，故左右两轮
+//   的 DIR 各对调一次，使 dir=+1 对应车体前进
+//   （与"正 PWM + 正方向 = 前进 + 编码器递增"的约定一致）。
+// 注意：DIR 对调会改变该侧电机的实际转向，编码器计数方向随之变化，
+//       改完必须按 README §2.3 重测两侧 ENC_*_INVERT。
 #define LEFT_DIR1_PORT      GPIOB
-#define LEFT_DIR1_PIN       GPIO_Pin_12
+#define LEFT_DIR1_PIN       GPIO_Pin_13    // 原 GPIO_Pin_12
 #define LEFT_DIR2_PORT      GPIOB
-#define LEFT_DIR2_PIN       GPIO_Pin_13
+#define LEFT_DIR2_PIN       GPIO_Pin_12    // 原 GPIO_Pin_13
 
 #define RIGHT_DIR1_PORT     GPIOB
-#define RIGHT_DIR1_PIN      GPIO_Pin_14
+#define RIGHT_DIR1_PIN      GPIO_Pin_15    // 原 GPIO_Pin_14
 #define RIGHT_DIR2_PORT     GPIOB
-#define RIGHT_DIR2_PIN      GPIO_Pin_15
+#define RIGHT_DIR2_PIN      GPIO_Pin_14    // 原 GPIO_Pin_15
 
 // ===== 轮速标定 =====
 // 电机（2026-10 更换）：母线 12V，无载输出 183rpm / 电机轴 11000rpm -> 减速比 1:60。
@@ -141,9 +150,15 @@ uint32_t Timer_GetMeasuredTickCount(void);
 //   校验：183rpm = 3.05rps -> 3.05 x 3120 = 9516 counts/s（空载上限）。
 //   分辨率：2rps 时每 10ms 约 62 counts，±1 count ≈ ±0.016rps。
 #define WHEEL_COUNTS_PER_REV  3120
-// 履带几何（实测）：主动轮外径 50mm，左右中心距 200mm，履带接地长 190mm。
-//   无载最高轮速 = 183rpm x pi x 50mm / 60 = 479mm/s（12V）；counts/mm = 3120/(pi*50) = 19.9
-#define WHEEL_DIAMETER_MM     50
+// 履带几何：主动轮外径 50mm，左右中心距 200mm，履带接地长 190mm。
+//   ⚠ 履带车不能用主动轮外径换算速度：履带包在轮外侧，每转真正前进的是
+//   履带节圆周长，比 pi*50 大（主动轮 50 + 履带厚 ~9mm x 2 ≈ 68mm）。
+//   按 50mm 算天花板只有 479mm/s（1.6x 原限速），与实测"满占空比可跑到
+//   限速的两倍有余"矛盾；按 68mm：192rpm*pi*68/60 = 683mm/s = 2.28x ✓
+//   唯一可靠标定 = 地面距离法：落地直走 1~2m，counts/mm = ΔENC/Δmm，
+//   再反推 D_eff = 3120 / counts_per_mm / pi（见 TOOLS/ACCEPTANCE.md 9.4）。
+//   counts/mm = 3120/(pi*68) = 14.6
+#define WHEEL_DIAMETER_MM     68        // 等效直径（含履带厚度），不是主动轮外径
 
 // ===== 轮速单位换算（全工程共用）=====
 //   rps      = counts/s / WHEEL_COUNTS_PER_REV

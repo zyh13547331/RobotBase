@@ -1,0 +1,30 @@
+# Keil MDK 构建产物
+OBJ/
+*.o
+*.d
+*.crf
+*.dep
+*.lnp
+*.axf
+*.hex
+*.bin
+*.lst
+*.map
+*.sct
+*.htm
+*.iex
+*.plg
+*.uvguix.*
+*.__i
+*._ia
+
+# 编辑器 / IDE
+.vscode/
+
+# Python
+__pycache__/
+*.pyc
+
+# 临时文件与日志
+.review_tmp/
+*.log

@@ -41,8 +41,10 @@ static float s_ramp_r = 0.0f;
 static float s_step_up = 0.0f;
 static float s_step_dn = 0.0f;
 
+#if CHASSIS_US_LIMIT_ENABLE
 static uint16_t s_us_stop_cnt  = 0;
 static uint16_t s_us_clear_cnt = 0;
+#endif
 static uint8_t  s_obstacle     = 0;
 
 // 三路超声连续无有效回波的拍数（见 chassis.h CHASSIS_US_BLIND_*）
@@ -117,8 +119,10 @@ void Chassis_Init(WheelCtrl_t *left, WheelCtrl_t *right) {
 
     s_ramp_l = 0.0f;
     s_ramp_r = 0.0f;
+#if CHASSIS_US_LIMIT_ENABLE
     s_us_stop_cnt  = 0;
     s_us_clear_cnt = 0;
+#endif
     s_obstacle     = 0;
     s_us_blind_cnt = 0;
     s_estop_latched = 0;
@@ -186,17 +190,13 @@ void Chassis_Update(void) {
     // ---- 2b. 超声"全体无回波"判定 ----
     // 仅当轮次正常推进却三路均无有效距离时累积，任一路恢复即清零。
     // 与 us_stale 互补：us_stale 判"驱动/定时器停止"，us_blind 判"能采样但看不见"。
-#if CHASSIS_US_BLIND_REQUIRE
+    // 始终统计并上报；是否据此锁死运动由 CHASSIS_US_BLIND_REQUIRE 决定。
     if (us_valid) {
         s_us_blind_cnt = 0;
     } else if (s_us_blind_cnt < 0xFFFFu) {
         s_us_blind_cnt++;
     }
     us_blind = (s_us_blind_cnt >= (uint16_t)CHASSIS_US_BLIND_TICKS) ? 1u : 0u;
-#else
-    s_us_blind_cnt = 0;
-    us_blind = 0u;
-#endif
 
     // ---- 3. 链路与命令有效期 ----
     link_alive = (s_link_ever_ok && (cmd_age <= (uint32_t)CHASSIS_LINK_TIMEOUT_TICKS)) ? 1u : 0u;

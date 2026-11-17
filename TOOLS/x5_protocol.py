@@ -72,20 +72,21 @@ from typing import Optional, Tuple
 # ======================= 常量 =======================
 HEAD1, HEAD2, TAIL = 0xAA, 0x55, 0xBB
 TYPE_UP, TYPE_DOWN = 0x01, 0x02
-UP_LEN, DOWN_LEN = 57, 19
+UP_LEN, DOWN_LEN = 60, 19
 
 # 载荷格式（小端，无对齐填充）
-UP_PAYLOAD_FMT = "<HIBBiihhhHHHBBBfffBBBHH"   # 50 字节
+UP_PAYLOAD_FMT = "<HIBBiihhhHHHBBBfffBBBHHHB"   # 53 字节
 DOWN_PAYLOAD_FMT = "<HBBii"                   # 12 字节
 UP_PAYLOAD_LEN = struct.calcsize(UP_PAYLOAD_FMT)
 DOWN_PAYLOAD_LEN = struct.calcsize(DOWN_PAYLOAD_FMT)
 
-assert UP_PAYLOAD_LEN == 50, UP_PAYLOAD_LEN
+assert UP_PAYLOAD_LEN == 53, UP_PAYLOAD_LEN
 assert DOWN_PAYLOAD_LEN == 12, DOWN_PAYLOAD_LEN
 assert 4 + UP_PAYLOAD_LEN + 2 + 1 == UP_LEN
 assert 4 + DOWN_PAYLOAD_LEN + 2 + 1 == DOWN_LEN
 
 US_INVALID = 0xFFFF
+BATTERY_PCT_UNKNOWN = 0xFF
 
 # ---- 底盘状态（ChassisState_t）----
 STATE_NAMES = {
@@ -131,7 +132,7 @@ RESET_REASON_NAMES = {
 }
 
 # ---- 底盘限幅（对应 chassis.h，仅用于上位机侧预防性检查）----
-CHASSIS_MAX_WHEEL_MMPS = 300
+CHASSIS_MAX_WHEEL_MMPS = 500
 CHASSIS_MAX_CMD_MMPS = 2000
 CMD_TTL_DEFAULT_10MS = 20
 CMD_TTL_MIN_10MS = 5
@@ -181,6 +182,8 @@ class UpFrame:
     imu_age_10ms: int
     rx_err_cnt: int
     tx_drop_cnt: int
+    batt_mv: int = 0
+    batt_pct: int = BATTERY_PCT_UNKNOWN
 
     @property
     def state_name(self) -> str:
@@ -200,16 +203,32 @@ class UpFrame:
         return None if self.imu_age_10ms == 0xFF else self.imu_age_10ms * 10
 
     @property
+    def batt_voltage_v(self) -> Optional[float]:
+        """电池电压(v)。None = 采样未就绪。"""
+        return None if self.batt_mv == 0 else self.batt_mv / 1000.0
+
+    @property
+    def batt_percent(self) -> Optional[int]:
+        """电量百分比。None = 未知。"""
+        return None if self.batt_pct == BATTERY_PCT_UNKNOWN else self.batt_pct
+
+    @property
+    def batt_text(self) -> str:
+        v = self.batt_voltage_v
+        p = self.batt_percent
+        return "-" if v is None else f"{v:.2f}V/{'?' if p is None else p}%"
+
+    @property
     def motion_allowed(self) -> bool:
         """底盘是否真的在受控运行（不是"收到使能"就算）"""
         return (self.state == 2) and bool(self.flags & FLAG_MOTION_EN)
-
     def __str__(self) -> str:
         return (f"[#{self.seq:5d} t={self.t_ms/1000:8.2f}s {self.state_name:12s} "
                 f"fl={','.join(self.flag_names) or '-':40s}] "
                 f"vL={self.speed_left:6d} vR={self.speed_right:6d}mm/s "
                 f"us={self.us_left},{self.us_center},{self.us_right}cm(age={self.us_age_ms}) "
-                f"gps={self.gps_fix}/{self.gps_sat} fault={FAULT_NAMES.get(self.fault_code, self.fault_code)}")
+                f"gps={self.gps_fix}/{self.gps_sat} batt={self.batt_text} "
+                f"fault={FAULT_NAMES.get(self.fault_code, self.fault_code)}")
 
 
 @dataclass
@@ -254,9 +273,10 @@ def build_up(seq: int = 1, t_ms: int = 0, state: int = 2, flags: int = 0x03,
              gps_fix: int = 0, gps_sat: int = 0,
              longitude: float = 0.0, latitude: float = 0.0, altitude: float = 0.0,
              fault_code: int = 0, reset_reason: int = 1, imu_age_10ms: int = 0,
-             rx_err_cnt: int = 0, tx_drop_cnt: int = 0) -> bytes:
+             rx_err_cnt: int = 0, tx_drop_cnt: int = 0,
+             batt_mv: int = 0, batt_pct: int = BATTERY_PCT_UNKNOWN) -> bytes:
     """
-    构造上行帧（57 字节）。用于测试与回放，固件侧由 Comm_EncodeUp 实现。
+    构造上行帧（60 字节）。用于测试与回放，固件侧由 Comm_EncodeUp 实现。
 
     角度字段单位是 0.01°：默认用 yaw/pitch/roll 传“度”并四舍五入到 0.01°；
     需要逐字节精确复现（如黄金向量测试）时改用 yaw_raw/pitch_raw/roll_raw
@@ -276,6 +296,7 @@ def build_up(seq: int = 1, t_ms: int = 0, state: int = 2, flags: int = 0x03,
         float(longitude), float(latitude), float(altitude),
         fault_code & 0xFF, reset_reason & 0xFF, imu_age_10ms & 0xFF,
         rx_err_cnt & 0xFFFF, tx_drop_cnt & 0xFFFF,
+        batt_mv & 0xFFFF, batt_pct & 0xFF,
     )
     frame = bytearray([HEAD1, HEAD2, UP_LEN, TYPE_UP]) + body
     frame += struct.pack("<H", crc16_ccitt(bytes(frame[2:])))
@@ -298,7 +319,7 @@ def parse_up(frame: bytes) -> Optional[UpFrame]:
 
     (seq, t_ms, state, flags, vl, vr, yaw, pitch, roll,
      usl, usc, usr, us_age, fix, sat, lon, lat, alt,
-     fault, reset, imu_age, rx_err, tx_drop) = struct.unpack(
+     fault, reset, imu_age, rx_err, tx_drop, batt_mv, batt_pct) = struct.unpack(
         UP_PAYLOAD_FMT, frame[4:4 + UP_PAYLOAD_LEN])
 
     return UpFrame(
@@ -310,6 +331,7 @@ def parse_up(frame: bytes) -> Optional[UpFrame]:
         longitude=lon, latitude=lat, altitude=alt,
         fault_code=fault, reset_reason=reset, imu_age_10ms=imu_age,
         rx_err_cnt=rx_err, tx_drop_cnt=tx_drop,
+        batt_mv=batt_mv, batt_pct=batt_pct,
     )
 
 

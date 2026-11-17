@@ -97,6 +97,11 @@ void Init(void)
     Timer_Encoder_Init(ENC_RIGHT_TIM, ENC_RIGHT_PORT, ENC_RIGHT_PIN_CH1, ENC_RIGHT_PIN_CH2, ENC_RIGHT_AF);
     Timer_System_Init();
 
+    // 3.5) 电源监控：电池采样(PA4/ADC1_IN4) + GPS 电源使能(PA15)
+    //      必须放在 Timer_FreeJtagPins() 之后：PA15 复位后是 JTDI，
+    //      不先关 JTAG-DP 的话 GPIO 配置不生效。
+    Power_Init();
+
     // 4) 传感器与通信
     Ultrasonic_Init(); // HC-SR04（TIM4 输入捕获测距）
     BNO085_Init();     // 姿态传感器（UART5）
@@ -209,6 +214,9 @@ void Motor_Control_Update(void)
     // 急停 / 失联 / 近障碍 / 传感器过期 / 内部故障：一律绕过 PID
     if (!Chassis_IsRunAllowed())
     {
+        // 停车也要测速：上行帧的轮速是实际值，不能冻结在旧值
+        Wheel_UpdateMeasurement(&wheel_left);
+        Wheel_UpdateMeasurement(&wheel_right);
         Wheel_SafeStop(&wheel_left);
         Wheel_SafeStop(&wheel_right);
         return;
@@ -301,6 +309,8 @@ static void Comm_Task(void)
     comm_up.rx_err_cnt  = (uint16_t)(st.rx_crc_err + st.rx_len_err + st.rx_type_err +
                                      st.rx_tail_err + st.rx_timeout + st.rx_overrun);
     comm_up.tx_drop_cnt = (uint16_t)st.tx_frame_drop;
+    comm_up.batt_mv     = Power_GetBattMv();          // 0 = 采样未就绪
+    comm_up.batt_pct    = Power_GetBattPercent();     // 0xFF = 未知
 
     gps = GPS_GetData();
     if (gps != 0 && gps->data_valid)
@@ -396,6 +406,9 @@ void Debug_PrintStatus(void)
            (double)Wheel_GetSpeed(&wheel_left), (double)Wheel_GetSpeed(&wheel_right));
     printf("ENC   L:%ld  R:%ld\r\n",
            (long)motor_left.encoder_count, (long)motor_right.encoder_count);
+    printf("ENCR  T3:%lu  T2:%lu  (raw CNT)\r\n",
+           (unsigned long)TIM_GetCounter(ENC_LEFT_TIM),
+           (unsigned long)TIM_GetCounter(ENC_RIGHT_TIM));
     printf("IMU   yaw:%.2f pitch:%.2f roll:%.2f  age:%lu tick  frames:%lu\r\n",
            (double)imu.yaw, (double)imu.pitch, (double)imu.roll,
            (unsigned long)imu_age, (unsigned long)BNO085_GetFrameCount());
@@ -408,6 +421,16 @@ void Debug_PrintStatus(void)
     printf("GPS   fix:%d sat:%d valid:%d  age:%lu tick\r\n",
            (int)g->fix, (int)g->sat_num, (int)g->data_valid,
            (unsigned long)(time_ms - GPS_GetLastFixTick()));
+    {
+        uint16_t mv  = Power_GetBattMv();
+        uint8_t  pct = Power_GetBattPercent();
+        printf("PWR   batt:");
+        if (mv == 0u)                                  printf("--");
+        else if (pct == BATT_PCT_UNKNOWN)              printf("%umV (?%%)", (unsigned)mv);
+        else                                           printf("%umV (%u%%)", (unsigned)mv, (unsigned)pct);
+        printf("  low:%d  gps_pwr:%d\r\n",
+               (int)Power_IsBattLow(), (int)Power_GpsIsOn());
+    }
     printf("COMM  tx:%lu drop:%lu | rx_ok:%lu crc:%lu len:%lu type:%lu tail:%lu tmo:%lu ovr:%lu uart:%lu peak:%lu\r\n",
            (unsigned long)st.tx_frames, (unsigned long)st.tx_frame_drop,
            (unsigned long)st.rx_ok, (unsigned long)st.rx_crc_err, (unsigned long)st.rx_len_err,
@@ -461,8 +484,8 @@ void Funcation(void)
     // ===== 开环测试模式（仅限台架标定）=====
     // 注意：该模式会跳过整个安全监督器，禁止在装车/带负载情况下使用。
     // 看门狗仍然运行，所以这里必须继续喂狗。
-    Motor_SetDirection(&motor_left, OPEN_LOOP_DIR);
-    Motor_SetDirection(&motor_right, OPEN_LOOP_DIR);
+    Motor_SetDirection(&motor_left, OPEN_LOOP_LEFT_DIR);
+    Motor_SetDirection(&motor_right, OPEN_LOOP_RIGHT_DIR);
     Motor_SetPWM(&motor_left, OPEN_LOOP_PWM);
     Motor_SetPWM(&motor_right, OPEN_LOOP_PWM);
 
@@ -473,7 +496,10 @@ void Funcation(void)
         Motor_UpdateEncoder(&motor_left);
         Motor_UpdateEncoder(&motor_right);
         Console_Task();              // 至少保留一个立即停车的通道
-        printf("L:%ld  R:%ld\r\n", (long)motor_left.encoder_count, (long)motor_right.encoder_count);
+        printf("L:%ld  R:%ld  rawT3:%lu T2:%lu\r\n",
+               (long)motor_left.encoder_count, (long)motor_right.encoder_count,
+               (unsigned long)TIM_GetCounter(ENC_LEFT_TIM),
+               (unsigned long)TIM_GetCounter(ENC_RIGHT_TIM));
         Watchdog_LoopPass();         // 保持看门狗
         delay_ms(500);
     }
@@ -492,6 +518,7 @@ void Funcation(void)
         Ultrasonic_Update();
         ReadIMU();
         GPS_Process();
+        Power_Update();              // 内部 100ms 节流：电池采样+滤波
 
         // 3) 控制台与上报
         Console_Task();

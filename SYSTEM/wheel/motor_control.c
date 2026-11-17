@@ -37,24 +37,21 @@ uint8_t Wheel_IsSafeStopped(const WheelCtrl_t *w) {
     return (w != 0) ? w->safe_stopped : 1u;
 }
 
-// 每控制拍调用（TIM6 中断上下文，必须是有界的短执行时间）
-void Wheel_Update(WheelCtrl_t *w, float setpoint) {
+// 仅测速：采样编码器 -> counts/s -> 低通。
+// 与驱动状态解耦，任何状态（含安全停车/被推动）都必须每拍调用，
+// 否则 speed 会冻结在旧值（上行帧轮速恒为 0）且恢复驱动时出现巨大增量。
+void Wheel_UpdateMeasurement(WheelCtrl_t *w) {
     int32_t delta;
-    int32_t mag;
-    float   out;
-    int8_t  want;
 
-    if (w == 0 || w->motor == 0 || w->pid == 0) return;
+    if (w == 0 || w->motor == 0) return;
 
-    // ---- 1. 测速：任何状态都要刷新，避免恢复驱动时出现巨大增量 ----
     Motor_UpdateEncoder(w->motor);
     delta = w->motor->encoder_count - w->enc_last;
     w->enc_last = w->motor->encoder_count;
     w->speed = (float)delta / PID_DT;
     w->motor->speed_rps = w->speed / (float)WHEEL_COUNTS_PER_REV;
 
-    // ---- 1b. 反馈一阶低通（仅 PID 使用）：y += alpha*(x - y), alpha = dt/(tau+dt)
-    //       必须每拍（含静默/停车态）运行，否则恢复驱动时滤波器内是陈旧值 ----
+    // 反馈一阶低通（仅 PID 使用）：y += alpha*(x - y), alpha = dt/(tau+dt)
 #if MOTOR_SPEED_LPF_ENABLE
     {
         const float alpha = PID_DT / (MOTOR_SPEED_LPF_TAU_S + PID_DT);
@@ -63,6 +60,18 @@ void Wheel_Update(WheelCtrl_t *w, float setpoint) {
 #else
     w->speed_filt = w->speed;
 #endif
+}
+
+// 每控制拍调用（TIM6 中断上下文，必须是有界的短执行时间）
+void Wheel_Update(WheelCtrl_t *w, float setpoint) {
+    int32_t mag;
+    float   out;
+    int8_t  want;
+
+    if (w == 0 || w->motor == 0 || w->pid == 0) return;
+
+    // ---- 1. 测速：任何状态都要刷新，避免恢复驱动时出现巨大增量 ----
+    Wheel_UpdateMeasurement(w);
 
     // ---- 2. 安全停车保持态：只允许保持输出为 0 ----
     if (w->safe_stopped) {

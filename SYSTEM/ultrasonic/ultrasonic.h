@@ -39,8 +39,8 @@
 
 // ================== 测距/滤波参数 ==================
 #define US_MAX_DISTANCE_CM  400     // 量程上限(cm)：对应脉宽上限约 23200us
-#define US_SAMPLES_PER_SHOT 3       // 每路每轮采样次数（中值滤波）
 #define US_TIMEOUT_US       30000   // 无回波/回波未结束超时(us)，须 < 65536
+#define US_SAMPLES_PER_SHOT 3       // 每路每轮采样次数（中值滤波）
 #define US_MIN_PULSE_US     116     // 最小有效脉宽(us) ≈ 2cm，低于此视为毛刺
 #define US_MAX_PULSE_US     (US_MAX_DISTANCE_CM * 58u)  // 最大有效脉宽(us)，超过视为异常
 #define US_TRIG_GAP_US      10000   // 同路相邻触发最小间隔(us)，防上一次回波余振干扰

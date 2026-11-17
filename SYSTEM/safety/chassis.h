@@ -44,15 +44,17 @@ typedef enum {
 // ============================================================
 
 // ---- 速度限幅与斜坡 ----
-// 换算：counts/s = mm/s * WHEEL_COUNTS_PER_REV / (pi * WHEEL_DIAMETER_MM)
-//       = mm/s * 19.86（3120 counts/圈 ÷ 157.08mm 周长）
-// 电机规格：空载 183rpm → 479mm/s；实测架空 7660 counts/s = 386mm/s（规格的 80%）。
-// 本限速取实测空载的约 78%，留裕量给带载/上坡/电压跌落；落地带载速度待实测。
+// 换算（履带等效直径 D_eff=68mm）：counts/s = mm/s * 3120/(pi*68) = mm/s * 14.6
+// 天花板（3S 满电 12.6V，183rpm@12V → 约 192rpm）：192*pi*68/60 = 683mm/s。
+//   原 300mm/s 只用了天花板的 44%，也就是实测"满占空比能到两倍有余"的来源。
+// 本限速取天花板的 73%（500/683 = 2.34rps = 140rpm）：带载/上坡/压降都有余量。
+// ⚠ 若落地实测满占空比 < 550mm/s，说明机械天花板低于规格，回落到实测 x0.85。
+// ⚠ D_eff 需用地面距离法复核（50/68 会差 36%）：counts/mm = ΔENC/Δmm。
 // 反向时先按减速度降到 0，再按加速度建立反向速度。
-#define CHASSIS_MAX_WHEEL_MMPS      300     // 实际运行速度上限 (mm/s) = 1.91 rps = 5960 counts/s
+#define CHASSIS_MAX_WHEEL_MMPS      500     // 实际运行速度上限 (mm/s) = 2.34 rps = 7300 counts/s
 #define CHASSIS_MAX_CMD_MMPS        2000    // 下行单帧允许的原始上限（超出先裁剪再限幅）
-#define CHASSIS_ACCEL_MMPS2         500     // 加速斜坡 (mm/s^2)
-#define CHASSIS_DECEL_MMPS2         1000    // 减速斜坡 (mm/s^2)
+#define CHASSIS_ACCEL_MMPS2         800     // 加速斜坡 (mm/s^2)：0→500 约 0.6s，手感同原 0→300
+#define CHASSIS_DECEL_MMPS2         1200    // 减速斜坡 (mm/s^2)
 
 // ---- 反向保护 ----
 // 目标方向与实测速度相反且 |实测速度| > 阈值时把目标钳为 0，
@@ -76,7 +78,8 @@ typedef enum {
 #define CHASSIS_LINK_TIMEOUT_TICKS  (CHASSIS_LINK_TIMEOUT_MS / CTRL_TICK_MS)
 
 // ---- 超声波避障 ----
-#define CHASSIS_US_LIMIT_ENABLE     1
+// 0 = 超声波只上报距离，不参与任何强制减速/停车（近障碍也不再 OBSTACLE）
+#define CHASSIS_US_LIMIT_ENABLE     0
 #define CHASSIS_US_STOP_CM          10u     // 低于此距离强制停车
 #define CHASSIS_US_SLOW_CM          30u     // 低于此距离线性限速（到 STOP 处降为 0）
 #define CHASSIS_US_STOP_DEBOUNCE_TICKS   2u     // 连续 N 拍才判定障碍（防单次抖动）
@@ -85,14 +88,16 @@ typedef enum {
 // （驱动/定时器停止）才判为采样停滞
 #define CHASSIS_US_STALE_MS         1500u
 #define CHASSIS_US_STALE_TICKS      (CHASSIS_US_STALE_MS / CTRL_TICK_MS)
-#define CHASSIS_US_REQUIRE          1       // 1 = 采样停滞判为 SENSOR_FAULT 并禁止运动
+// 0 = 只置 CHASSIS_FLAG_US_STALE 上报，不锁死运动（2026-10 起）
+#define CHASSIS_US_REQUIRE          0
 
 // ---- 超声"全体无回波"（与采样停滞是两个独立判据）----
 // 轮次正常推进但三路均无有效距离：Echo 断线、探头损坏、被遮挡。
 // "超时无回波"同样算完成一轮，故采样停滞无法覆盖此种情形。
 // 阈值取 3s（HC-SR04 量程 4m，开阔地长时间三路无回波物理上可能），
-// 任一路恢复有效距离即清零。若场地确实长期三路无回波，可将开关改为 0。
-#define CHASSIS_US_BLIND_REQUIRE    1
+// 任一路恢复有效距离即清零。
+// 0 = 只置 CHASSIS_FLAG_US_STALE 上报，不锁死运动（2026-10 起）
+#define CHASSIS_US_BLIND_REQUIRE    0
 #define CHASSIS_US_BLIND_MS         3000u
 #define CHASSIS_US_BLIND_TICKS      (CHASSIS_US_BLIND_MS / CTRL_TICK_MS)
 

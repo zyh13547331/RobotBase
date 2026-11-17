@@ -345,8 +345,11 @@ if __name__ == "__main__":
     try:
         while True:
             f = link.get_latest()
-            if not link.is_alive():
-                print("!! 上行超时：STM32 失联保护应已触发停车，检查接线/波特率")
+            if link.last_rx_time == 0.0:
+                # 首帧到达前不算超时，否则每次启动都会误报
+                print("\r等待首个上行帧...", end="")
+            elif not link.is_alive():
+                print("\n!! 上行超时：STM32 失联保护应已触发停车，检查接线/波特率")
             elif f is not None and args.verbose:
                 print(f)
             elif f is not None:
