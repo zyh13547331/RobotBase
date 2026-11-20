@@ -87,8 +87,11 @@ extern volatile uint32_t time_ms;
 //     这两个值不变，跟着物理轮子走。
 // 2026-10-19 GD32 实测（开环 dir=+1、PWM=300）：两轮均朝车头转，
 // 但 TIM3/TIM2 计数递减 → 两路输入极性都需反相（原 1/0 作废）。
-#define ENC_LEFT_INVERT     0
-#define ENC_RIGHT_INVERT    1
+// 2026-11-19 复测：DIR 引脚对调（PB12↔13、PB14↔15）后未重测极性，
+// 实锤前进时两轮反馈全为负（-356/-342 等）→ 两路各再翻转一次（0/1 作废）。
+//   约定：正 PWM + 正方向 = 前进 = 计数递增。
+#define ENC_LEFT_INVERT     1
+#define ENC_RIGHT_INVERT    0
 
 // 4. 系统定时器（CTRL_TICK_MS 中断）
 #define SYS_TIM             TIM6
@@ -157,8 +160,12 @@ uint32_t Timer_GetMeasuredTickCount(void);
 //   限速的两倍有余"矛盾；按 68mm：192rpm*pi*68/60 = 683mm/s = 2.28x ✓
 //   唯一可靠标定 = 地面距离法：落地直走 1~2m，counts/mm = ΔENC/Δmm，
 //   再反推 D_eff = 3120 / counts_per_mm / pi（见 TOOLS/ACCEPTANCE.md 9.4）。
-//   counts/mm = 3120/(pi*68) = 14.6
-#define WHEEL_DIAMETER_MM     68        // 等效直径（含履带厚度），不是主动轮外径
+// 2026-11-19 地面距离法实测标定（编码器符号修复后）：
+//   两轮独立测量 ratio 一致（2.073/1.65=1.257、1.457/1.17=1.245），
+//   系统性多报 ~25% → 原 68（=50+9x2 履带厚估多）作废。
+//   D_new = 68 x 1.65/2.073 = 54.1 → 取 54。
+//   counts/mm = 3120/(pi*54) = 18.4
+#define WHEEL_DIAMETER_MM     54        // 等效直径（含履带厚度），2026-11 地面实测标定
 
 // ===== 轮速单位换算（全工程共用）=====
 //   rps      = counts/s / WHEEL_COUNTS_PER_REV
