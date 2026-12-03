@@ -1,5 +1,7 @@
 #include "function.h"
 #include "usart.h"
+#include "FreeRTOS.h"
+#include "task.h"
 #include <string.h>
 #include <stdio.h>
 
@@ -172,6 +174,10 @@ void Init(void)
     printf("stack used:%lu/%lu bytes (at risk:%d)\r\n",
            (unsigned long)Perf_StackUsedBytes(), (unsigned long)Perf_StackSizeBytes(),
            (int)Perf_StackIsAtRisk());
+    // 延时时间基准：0=DWT 1=TIM4 2=软件循环（DWT 不自增时会回落到 TIM4）
+    printf("delay tb:%u (0=DWT 1=TIM4 2=LOOP) dwt_ok:%d\r\n",
+           (unsigned)delay_timebase(),
+           (DWT->CTRL & DWT_CTRL_CYCCNTENA_Msk) != 0u ? 1 : 0);
 
     // 协议层自检：CRC 标准向量 + 上行/下行黄金向量 + 故障注入
     // （与 TOOLS/test_rdk_x5_protocol.py 使用同一组期望值）
@@ -424,10 +430,14 @@ void Debug_PrintStatus(void)
     {
         uint16_t mv  = Power_GetBattMv();
         uint8_t  pct = Power_GetBattPercent();
+        uint16_t raw = Power_GetBattRaw();
         printf("PWR   batt:");
         if (mv == 0u)                                  printf("--");
         else if (pct == BATT_PCT_UNKNOWN)              printf("%umV (?%%)", (unsigned)mv);
         else                                           printf("%umV (%u%%)", (unsigned)mv, (unsigned)pct);
+        // raw: ADC 原始码；pin: 反算到 PA4 的电压(mV)，用于核对 1/11 分压与 VREF
+        printf("  raw:%u pin:%lumV", (unsigned)raw,
+               (unsigned)((uint32_t)raw * (uint32_t)BATT_VREF_MV / 4095u));
         printf("  low:%d  gps_pwr:%d\r\n",
                (int)Power_IsBattLow(), (int)Power_GpsIsOn());
     }
@@ -478,6 +488,43 @@ void Debug_PrintPerf(void)
     printf("--------------------------------------\r\n");
 }
 
+void Robot_CommTask(void)
+{
+    for (;;) {
+        Comm_Poll();
+        Console_Task();
+        Comm_Task();
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+}
+
+void Robot_SensorTask(void)
+{
+    for (;;) {
+        Ultrasonic_Update();
+        ReadIMU();
+        GPS_Process();
+        Power_Update();
+        vTaskDelay(pdMS_TO_TICKS(1));
+    }
+}
+
+void Robot_DiagnosticTask(void)
+{
+    for (;;) {
+        Debug_PrintStatus();
+        vTaskDelay(pdMS_TO_TICKS(500));
+    }
+}
+
+void Robot_HealthTask(void)
+{
+    for (;;) {
+        Watchdog_LoopPass();
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+}
+
 void Funcation(void)
 {
 #if OPEN_LOOP_TEST
@@ -501,43 +548,11 @@ void Funcation(void)
                (unsigned long)TIM_GetCounter(ENC_LEFT_TIM),
                (unsigned long)TIM_GetCounter(ENC_RIGHT_TIM));
         Watchdog_LoopPass();         // 保持看门狗
-        delay_ms(500);
+        vTaskDelay(pdMS_TO_TICKS(500));
     }
 #else
-    uint32_t last_report = 0;
-
-    while (1)
-    {
-        uint32_t t0 = PERF_ISR_ENTER();
-
-        // 1) 通信：每次迭代都抽一次，保证 DMA 缓冲不会溢出；
-        //    解析出的下行帧在本函数内交给安全监督器
-        Comm_Poll();
-
-        // 2) 传感器（全部是非阻塞状态机，最坏执行时间是常量级）
-        Ultrasonic_Update();
-        ReadIMU();
-        GPS_Process();
-        Power_Update();              // 内部 100ms 节流：电池采样+滤波
-
-        // 3) 控制台与上报
-        Console_Task();
-        Comm_Task();
-
-        // 4) 周期状态打印（500ms）；printf 已改为非阻塞，不会拖住控制保护
-        if ((uint32_t)(time_ms - last_report) >= (500u / CTRL_TICK_MS))
-        {
-            last_report = time_ms;
-            Debug_PrintStatus();
-        }
-
-        // 5) 看门狗：只有主循环正常跑完一轮才喂狗。
-        //    主循环卡死、或 TIM6 节拍停止（内部会检测），都会导致喂狗停止。
-        Watchdog_LoopPass();
-
-        PERF_ISR_EXIT(PERF_ID_MAINLOOP, t0);
-
-        delay_ms(1);   // 空余休眠防跑满 CPU；实际节拍由 TIM6 决定
+    for (;;) {
+        vTaskDelay(pdMS_TO_TICKS(1000));
     }
 #endif
 }

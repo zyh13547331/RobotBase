@@ -27,7 +27,11 @@ extern volatile uint32_t g_uart1_err, g_uart5_err, g_uart6_err;
 
 // ========== 核心函数 ==========
 void Init(void);              // 所有硬件初始化（顺序不可随意调整）
-void Funcation(void);         // 系统运行主循环
+void Funcation(void);         // 系统运行主循环（开环测试模式）
+void Robot_CommTask(void);     // 通信收发与上报
+void Robot_SensorTask(void);   // 超声、IMU、GPS、电源采样
+void Robot_DiagnosticTask(void); // 控制台与周期诊断
+void Robot_HealthTask(void);   // 看门狗健康检查
 void Motor_Control_Update(void); // 100Hz 控制拍（TIM6 中断调用）
 void Debug_PrintStatus(void);    // 状态快照（非阻塞 printf）
 void Debug_PrintPerf(void);      // 控制周期/ISR 耗时/栈水位

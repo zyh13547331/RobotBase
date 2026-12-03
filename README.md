@@ -76,7 +76,7 @@ System Init Done.
 | UART5 | BNO085 | PD2(RX)/PC12(TX) | RVC 欧拉角 19 字节帧 |
 | USART6 | GPS | PC6(TX)/PC7(RX) | NMEA0183，9600；LQFP100 **无 PORT G**，原 PG9/PG14 不可用 |
 | 方向脚 | 左/右电机 | PB12/13（左）、PB14/15（右） | |
-| ADC1_IN4 | 电池电压采样 | PA4 | 外部分压后输入；分压比宏 `BATT_VDIV_RATIO`（稳压源定标值 12.4，换分压网络需重新定标） |
+| ADC1_IN4 | 电池电压采样 | PA4 | 外部分压后输入；分压比宏 `BATT_VDIV_RATIO`（2026-11-26 实测标定 9.58，换分压网络需重新定标） |
 | GPIO | GPS 电源使能 GPSON_OFF | PA15 | 复位后为 JTDI，`Timer_FreeJtagPins()` 关 JTAG 后才可用；默认上电使能 |
 | IWDG | 看门狗 | — | 标称 1s（IRC32K 40kHz/64，reload 625） |
 
@@ -96,7 +96,7 @@ System Init Done.
 | PC12 | UART5_TX | BNO085 的 RX |
 | PC7 | USART6_RX | GPS 模块 TX |
 | PC6 | USART6_TX | GPS 模块 RX |
-| PA4 | ADC1_IN4（电池电压） | 电池分压网络输出（分压比 12.4:1 时对应 0~40.9V） |
+| PA4 | ADC1_IN4（电池电压） | 电池分压网络输出（实测分压比 9.58:1，PA4 上限 3.3V 对应约 31.6V） |
 | PA15 | GPSON_OFF（GPS 电源开关） | GPS 模块电源使能脚（高电平有效，`GPS_PWR_ACTIVE_HIGH` 可改） |
 | PA2 | USART2_TX | RDK X5 的 RX |
 | PA3 | USART2_RX | RDK X5 的 TX |

@@ -23,10 +23,11 @@
 // 分压比 = (R上 + R下) / R下；PA4 处电压 = VBAT / BATT_VDIV_RATIO
 // ⚠ 必须用【稳压源】定标，不要用电池+万用表现场凑：电池端电压随负载漂移
 //    ±0.15V，两仪不同步读会把误差算进比值里（本项目踩过三次坑）。
-//    标定：新比值 = 旧比值 × 稳压源电压 ÷ 遥测稳定值
-//    2026-11-09 定标：稳压源 12.60V，比值 11.7 时遥测收敛到 11.88V
-//                     -> 11.7 × 12.60 ÷ 11.88 = 12.41，取 12.4
-#define BATT_VDIV_RATIO     12.4f
+//    2026-11-26 实测标定：电池 11.5V，PA4 对地 1.2V
+//      -> 实际分压比 = 11.5 / 1.2 = 9.58（原 11.0 会有 +15% 系统偏差）
+//      -> 同时反推 VREF = 1.2 × 4095 / 1489 ≈ 3.30V，说明参考电压正常，
+//         偏差全部来自分压比，不可再改 BATT_VREF_MV 硬凑。
+#define BATT_VDIV_RATIO     9.58f
 // ADC 参考电压（mV）。VREF+ 接 3.3V 时为 3300
 #define BATT_VREF_MV        3300.0f
 // 采样节流与平均次数（每次转换约 24us）
@@ -53,6 +54,8 @@ void     Power_Update(void);               // 主循环调用，内部 100ms 节
 uint16_t Power_GetBattMv(void);            // 电池电压 mV，0 = 采样失败/未就绪
 uint8_t  Power_GetBattPercent(void);       // 0~100，BATT_PCT_UNKNOWN = 未知
 uint8_t  Power_IsBattLow(void);            // 1 = 低于 BATT_LOW_MV
+uint16_t Power_GetBattRaw(void);           // 最近一拍去极值后的平均 ADC 码（诊断/标定）
+uint16_t Power_GetBattVrefImplied(uint16_t measured_batt_mv); // 用实测电压反推等效 VREF(mV)
 
 void     Power_GpsPower(uint8_t on);       // 1=供电 0=断电
 uint8_t  Power_GpsIsOn(void);

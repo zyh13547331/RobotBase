@@ -13,6 +13,7 @@
 
 static volatile uint16_t s_batt_mv = 0;          // 滤波后的电池电压(mV)
 static volatile uint8_t  s_batt_pct = BATT_PCT_UNKNOWN;
+static volatile uint16_t s_batt_raw = 0;         // 最近一拍去极值后的平均 ADC 码（诊断用）
 static uint8_t  s_gps_on = 0;
 static uint32_t s_last_sample_tick = 0;
 
@@ -165,6 +166,9 @@ void Power_Update(void)
     // mv = adc * Vref * 分压比 / 满量程
     mv = (uint16_t)((float)sum_x / (float)n * BATT_VREF_MV * BATT_VDIV_RATIO / BATT_ADC_MAX + 0.5f);
 
+    // 记录原始码（去极值平均），供标定时反推 VREF / 分压比
+    s_batt_raw = (uint16_t)((sum_x + (uint32_t)(n / 2u)) / (uint32_t)n);
+
     // ---- 3) 一阶低通：alpha = 1/8，100ms 一拍 => 时间常数约 0.8s ----
     // 比原来的 1/4 更平滑；电池电压是秒级物理量，慢一点没有副作用。
     if (s_batt_mv == 0u) {
@@ -190,6 +194,24 @@ uint16_t Power_GetBattMv(void)
 uint8_t Power_GetBattPercent(void)
 {
     return s_batt_pct;
+}
+
+// 最近一拍去极值平均后的 ADC 原始码（0~4095），用于验证参考电压/分压比
+uint16_t Power_GetBattRaw(void)
+{
+    return s_batt_raw;
+}
+
+// 反推：把实测电压代进去，得到"固件视角"的等效 VREF。
+// 若此处算出的值明显偏离 3300，说明板上的 VREF+ 不是 3.3V。
+uint16_t Power_GetBattVrefImplied(uint16_t measured_batt_mv)
+{
+    float volts_at_pin;
+
+    if (s_batt_raw == 0u || measured_batt_mv == 0u) return 0u;
+
+    volts_at_pin = (float)measured_batt_mv / BATT_VDIV_RATIO / 1000.0f;   // V
+    return (uint16_t)(volts_at_pin * BATT_ADC_MAX / (float)s_batt_raw * 1000.0f + 0.5f);   // mV
 }
 
 uint8_t Power_IsBattLow(void)
