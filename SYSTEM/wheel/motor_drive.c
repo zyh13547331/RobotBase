@@ -28,7 +28,7 @@ void Motor_Init(Motor_HandleTypeDef* motor) {
 }
 
 void Motor_SetPWM(Motor_HandleTypeDef* motor, int32_t pwm) {
-    // 空指针防护：故障路径可能在句柄填充前调用，必须能安全空跑
+    // 空指针防护：故障处理路径可能在句柄填充前调用，必须能安全返回
     if (motor == 0 || motor->pwm_tim == 0) return;
 
     if (pwm < 0) pwm = 0;

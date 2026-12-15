@@ -102,9 +102,10 @@ static void US_SetPolarity(uint8_t idx, uint16_t polarity) {
     if (!primask) __enable_irq();
 }
 
-// 每轮测量开始前重新武装为等待上升沿，并清除残留捕获标志。
-// 整个序列必须原子：否则 ISR 可能在中间处理残留捕获，把 edge_state 置 1、
-// 极性改为 Falling，随后这里又改回 Rising，造成状态与硬件极性不一致。
+// 每轮测量开始前重新配置为等待上升沿，并清除残留捕获标志。
+// 该序列必须原子执行：否则 ISR 可能在序列中途处理残留捕获，
+// 将 edge_state 置 1 并把极性改为 Falling，随后本函数又改回 Rising，
+// 造成软件状态与硬件极性不一致。
 static void US_ArmRising(uint8_t idx) {
     uint32_t primask = __get_PRIMASK();
     __disable_irq();
@@ -200,8 +201,8 @@ void Ultrasonic_Update(void) {
     h = &us_handles[current_index];
     now = (uint16_t)TIM_GetCounter(US_TIM);
 
-    // 坏路跳过：连续多轮无有效回波的路暂时避开，
-    // 否则一路坏掉会把整个巡检周期拖长（每轮最多 3×30ms）
+    // 故障通道跳过：连续多轮无有效回波的通道暂时跳过，
+    // 否则单个通道故障将拉长整个巡检周期（每轮最多 3×30ms）
     if (h->state == 0 && h->skip_rounds > 0u) {
         h->skip_rounds--;
         h->data_valid = 0;
@@ -210,7 +211,7 @@ void Ultrasonic_Update(void) {
     }
 
     if (h->state == 0) {
-        // 保持同路相邻触发最小间隔，防上一次回波余振干扰
+        // 保持同一通道相邻触发的最大间隔，避免上一次回波余振干扰
         if ((uint16_t)(now - h->trig_us) < US_TRIG_GAP_US) return;
         // 空闲：发起一次触发
         Ultrasonic_Trigger(current_index);
@@ -283,8 +284,9 @@ uint32_t Ultrasonic_GetRoundCount(uint8_t index) {
     return us_handles[index].round_count;
 }
 
-// 该路最近一轮完成时的系统节拍。注意：超时/无回波也算“完成一轮”，
-// 所以这个值反映的是“采样调度是否还活着”，而不是“是否有回波”。
+// 该路最近一轮完成时的系统节拍。
+// 注意：超时/无回波同样计为"完成一轮"，因此该值反映的是
+// 采样调度是否仍在运行，而非是否存在有效回波。
 uint32_t Ultrasonic_GetLastRoundTick(uint8_t index) {
     if (index >= US_COUNT) return 0;
     return us_handles[index].last_round_tick;
@@ -324,8 +326,8 @@ void Ultrasonic_TimerIRQ(void) {
             h->edge_state = 1;
             US_SetPolarity(i, TIM_ICPolarity_Falling);
 
-            // 交叉校验：上升沿后引脚应为高。若读到低，
-            // 说明 ISR 延迟垮过了整个脉冲，本次作废并重新同步
+            // 交叉校验：上升沿后引脚应保持高电平。若读到低电平，
+            // 表明 ISR 延迟已超过整个脉冲宽度，本次测量作废并重新同步。
             if (GPIO_ReadInputDataBit(echo_port[i], echo_pin[i]) == Bit_RESET) {
                 us_resync_count++;
                 US_ArmRising(i);

@@ -225,6 +225,6 @@ from x5_protocol import build_down, parse_up, FrameStreamParser, CMD_ENABLE
 | 主控芯片 | GD32F407VET6（LQFP100 / 512KB Flash）；原 STM32F407ZGT6 已弃用 |
 | `OBJ/` 构建产物 | 不要提交；`OBJ/Template.build_log.htm` 含工具许可信息，勿外发 |
 | `OPEN_LOOP_TEST` | **生产必须为 0**（=1 会旁路整个安全监督器） |
-| 历史文档 | `readme_alientek_legacy.txt`、`README/README.txt` 为原厂示例，与当前工程无关 |
+| 历史文档 | 原厂 ALIENTEK 示例说明已移除（与当前工程无关）；`readme.txt` 为 ASCII 版入口说明 |
 
 完整的待确认项与验收步骤见 `TOOLS/ACCEPTANCE.md`。

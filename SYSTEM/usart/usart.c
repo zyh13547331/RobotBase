@@ -1,11 +1,7 @@
 #include "sys.h"
 #include "usart.h"
+#include "bsp_system.h"                  // USART_RX_BUF / USART_RX_STA 定义在 bsp_system.c
 #include <string.h>                     // memcpy（控制台命令行取用）
-
-#if SYSTEM_SUPPORT_OS
-#include "includes.h"					//ucos 使用
-#endif
-
 
 
 //////////////////////////////////////////////////////////////////
@@ -24,14 +20,14 @@ void _sys_exit(int x)
 {
 	x = x;
 }
-//重定义fputc函数
 // ============================================================
-//  调试串口(USART1)发送：环形缓冲 + TXE 中断（非阻塞）
+//  调试串口（USART1）发送：环形缓冲 + TXE 中断（非阻塞）
 //
-//  fputc 只做内存拷贝，发送交给中断。若改为死等 TXE，主循环中的
-//  GPS/状态打印会阻塞整个主循环（而 TIM6 控制中断仍在运行）。
+//  fputc 仅将字节写入内存缓冲，实际发送由中断完成。
+//  若改为等待 TXE 发送完成，主循环中的 GPS 解析与状态打印
+//  会阻塞整个主循环（此时 TIM6 控制中断仍在独立运行）。
 // ============================================================
-#define DBG_TX_RING_SIZE    1024u               // 必须是 2 的幂
+#define DBG_TX_RING_SIZE    1024u               // 必须为 2 的幂
 #define DBG_TX_RING_MASK    (DBG_TX_RING_SIZE - 1u)
 
 static uint8_t  s_dbg_tx[DBG_TX_RING_SIZE];
@@ -45,7 +41,7 @@ int fputc(int ch, FILE *f)
 
     (void)f;
     if (next == s_dbg_tail) {
-        // 缓冲满：丢弃并计数，绝不阻塞
+        // 缓冲已满：丢弃该字节并计数，不进入阻塞等待
         s_dbg_drop++;
         return ch;
     }
@@ -135,10 +131,7 @@ void UART_ClearErrors(USART_TypeDef *USARTx, volatile uint32_t *err_count)
 #endif
 
 #if EN_USART1_RX   //如果使能了接收
-//串口1接收缓冲,最大USART_REC_LEN字节.
-u8 USART_RX_BUF[USART_REC_LEN];
-//接收状态标记
-u16 USART_RX_STA = 0;
+// USART_RX_BUF / USART_RX_STA 已统一移到 SYSTEM/bsp/bsp_system.c 定义
 
 //初始化IO 串口1
 //bound:波特率

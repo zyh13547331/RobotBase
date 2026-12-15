@@ -17,7 +17,8 @@
 
 #define FAULTLOG_MAGIC      0x52424F54u   // 'RBOT'
 
-// time_ms 由 TIM6 ISR 递增，用于主循环停滞检测
+// time_ms 由 TIM6 ISR 递增，用于主循环停滞检测。
+// 定义在 SYSTEM/bsp/bsp_system.c；驱动层不依赖 BSP 头，故在此局部声明。
 extern volatile uint32_t time_ms;
 
 // 主循环连续多少次迭代都没有等到 TIM6 节拍推进 => 判定控制节拍停止
@@ -48,7 +49,7 @@ static uint32_t BKP_Read(uint16_t reg) {
 
 // ---------------- 复位原因 ----------------
 static ResetReason_t FaultLog_ReadResetReason(void) {
-    // 注意：这些标志读完后必须一起清掉，否则下次复位会残留
+    // 这些标志必须在读取后统一清除，否则会残留至下一次复位
     if (RCC_GetFlagStatus(RCC_FLAG_IWDGRST) != RESET) return RESET_REASON_IWDG;
     if (RCC_GetFlagStatus(RCC_FLAG_WWDGRST) != RESET) return RESET_REASON_WWDG;
     if (RCC_GetFlagStatus(RCC_FLAG_SFTRST)  != RESET) return RESET_REASON_SOFTWARE;
@@ -58,7 +59,8 @@ static ResetReason_t FaultLog_ReadResetReason(void) {
 }
 
 // ---------------- 初始化 ----------------
-// 必须在 main() 早期调用：越早越好，保证看门狗复位等标志不被其它代码清掉
+// 必须在 main() 早期调用：越早调用越好，以确保看门狗复位标志
+// 不被其它初始化代码清除。
 void FaultLog_Init(void) {
     // 后备域写保护解除（RTC_BKPxR 需要 DBP=1）
     RCC_APB1PeriphClockCmd(RCC_APB1Periph_PWR, ENABLE);

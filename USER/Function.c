@@ -5,25 +5,21 @@
 #include <string.h>
 #include <stdio.h>
 
-Motor_HandleTypeDef motor_left, motor_right;
-PID_HandleTypeDef pid_left, pid_right;
-WheelCtrl_t wheel_left, wheel_right;
+// 全局对象（motor_left/right、pid_left/right、wheel_left/right、time_ms）
+// 统一定义在 SYSTEM/bsp/bsp_system.c，此处通过 bsp_system.h 的 extern 访问。
 
 static BNO085_Data_t imu;
-
-// 系统节拍：TIM6 ISR 每 CTRL_TICK_MS +1，单调递增、永不回零
-volatile uint32_t time_ms = 0;
 
 // ===== RDK X5 通信 =====
 static Comm_UpPayload_t comm_up;    // 上行帧装配缓存
 
-// 控制环就绪门控：TIM6 中断一旦提前进入，这里必须能拦住输出
+// 控制环就绪门控：TIM6 中断可能在初始化完成前触发，此标志用于阻止输出
 static volatile uint8_t s_control_ready = 0;
 
 // ============================================================
-//  上电阶段先将功率级置于安全态
-//  复位到 GPIO 配置完成之间 PWM/方向脚为浮空输入，驱动器可能误判，
-//  故先全部拉低，后续由 Timer/Motor 初始化接管。
+//  上电阶段将功率级置于安全态
+//  从复位到 GPIO 配置完成之间的窗口内，PWM 与方向脚处于浮空输入状态，
+//  驱动器可能误判输入，因此先全部拉低，随后由 Timer/Motor 初始化接管。
 // ============================================================
 static void Motor_Pins_SafeState(void)
 {
@@ -65,22 +61,23 @@ static void Motor_Pins_SafeState(void)
 
 void Init(void)
 {
-    // 0) NVIC 优先级分组：必须在任何 NVIC_Init 之前调用，且只能调一次。
+    // 0) NVIC 优先级分组：必须在任何 NVIC_Init 之前调用，且仅调用一次。
     //    StdPeriph 的 NVIC_Init 依据 SCB->AIRCR.PRIGROUP 反推优先级位宽；
-    //    PRIGROUP 为复位值 0 时该计算会下溢，导致所有中断 IP 被写成 0（优先级全部失效）。
+    //    当 PRIGROUP 为复位值 0 时，该计算会下溢，导致所有中断 IP 被写为 0
+    //    （即优先级机制完全失效）。
     //    分组 2 = 2 位抢占 + 2 位子优先级，与本工程各处 pre 0~3 / sub 0~3 一致。
     NVIC_PriorityGroupConfig(NVIC_PriorityGroup_2);
 
-    // 1) 最早期：把功率级置成安全态（引脚未配置前的浮空窗口）
+    // 1) 最早期：将功率级置为安全态（覆盖引脚未配置前的浮空窗口）
     Motor_Pins_SafeState();
 
     delay_init(168);
     uart_init(115200);
 
-    // 1) 故障/复位原因必须最早读取：任何其它代码都可能把 RCC 标志清掉
+    // 1) 故障/复位原因必须最早读取：其余代码均可能清除 RCC 标志
     FaultLog_Init();
 
-    // 2) 性能监控（DWT），后续 ISR 计时与栈水位都靠它
+    // 2) 性能监控（DWT）：ISR 计时与栈水位均依赖此项
     Perf_Init();
     Perf_SetIsrBudgetUs(PERF_ID_TIM6,    500u);   // 控制环预算 500us（周期 10ms）
     Perf_SetIsrBudgetUs(PERF_ID_TIM4,    100u);
@@ -89,10 +86,10 @@ void Init(void)
     Perf_SetIsrBudgetUs(PERF_ID_USART6,  100u);
 
     // 3) 定时器：PWM / 编码器 / 系统时基
-    //    Timer_System_Init() 只配时基，不开中断也不启动计数，
-    //    真正启动放到本函数最后（见步骤 10）
-    //    先释放 PB4：复位后它被 JTAG(NJTRST) 占用，不释放的话 TIM3_CH1
-    //    永远收不到右编码器 A 相。只关 JTAG-DP，SWD 调试口保留。
+    //    Timer_System_Init() 仅配置时基，不开启中断，也不启动计数，
+    //    实际启动在步骤 10 中完成。
+    //    首先释放 PB4：复位后该引脚被 JTAG(NJTRST) 占用，若不释放，
+    //    TIM3_CH1 将无法接收到右编码器 A 相信号。仅关闭 JTAG-DP，保留 SWD。
     Timer_FreeJtagPins();
     Timer_PWM_Init();
     Timer_Encoder_Init(ENC_LEFT_TIM, ENC_LEFT_PORT, ENC_LEFT_PIN_CH1, ENC_LEFT_PIN_CH2, ENC_LEFT_AF);
@@ -100,8 +97,8 @@ void Init(void)
     Timer_System_Init();
 
     // 3.5) 电源监控：电池采样(PA4/ADC1_IN4) + GPS 电源使能(PA15)
-    //      必须放在 Timer_FreeJtagPins() 之后：PA15 复位后是 JTDI，
-    //      不先关 JTAG-DP 的话 GPIO 配置不生效。
+    //      必须在 Timer_FreeJtagPins() 之后调用：PA15 复位后为 JTDI，
+    //      若未先关闭 JTAG-DP，GPIO 配置将不生效。
     Power_Init();
 
     // 4) 传感器与通信
@@ -220,7 +217,7 @@ void Motor_Control_Update(void)
     // 急停 / 失联 / 近障碍 / 传感器过期 / 内部故障：一律绕过 PID
     if (!Chassis_IsRunAllowed())
     {
-        // 停车也要测速：上行帧的轮速是实际值，不能冻结在旧值
+        // 停车状态下仍需测速：上行帧的轮速为实测值，不可冻结为旧值
         Wheel_UpdateMeasurement(&wheel_left);
         Wheel_UpdateMeasurement(&wheel_right);
         Wheel_SafeStop(&wheel_left);
@@ -530,7 +527,7 @@ void Funcation(void)
 #if OPEN_LOOP_TEST
     // ===== 开环测试模式（仅限台架标定）=====
     // 注意：该模式会跳过整个安全监督器，禁止在装车/带负载情况下使用。
-    // 看门狗仍然运行，所以这里必须继续喂狗。
+    // 看门狗仍保持运行，因此此处必须继续喂狗。
     Motor_SetDirection(&motor_left, OPEN_LOOP_LEFT_DIR);
     Motor_SetDirection(&motor_right, OPEN_LOOP_RIGHT_DIR);
     Motor_SetPWM(&motor_left, OPEN_LOOP_PWM);
@@ -542,7 +539,7 @@ void Funcation(void)
     {
         Motor_UpdateEncoder(&motor_left);
         Motor_UpdateEncoder(&motor_right);
-        Console_Task();              // 至少保留一个立即停车的通道
+        Console_Task();              // 保留一个可立即停车的通道
         printf("L:%ld  R:%ld  rawT3:%lu T2:%lu\r\n",
                (long)motor_left.encoder_count, (long)motor_right.encoder_count,
                (unsigned long)TIM_GetCounter(ENC_LEFT_TIM),

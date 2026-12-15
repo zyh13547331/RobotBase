@@ -27,5 +27,7 @@ Quick start:
 WARNING: OPEN_LOOP_TEST must stay 0 in any build that can drive a real vehicle.
          Setting it to 1 bypasses the whole safety supervisor (bench use only).
 
-Historical note: the original ALIENTEK "new project" readme that used to live
-in this file is preserved as readme_alientek_legacy.txt.
+Historical note: this project was originally created from the ALIENTEK
+STM32F4 demo template. The template's Chinese readme described only the
+vendor's "new project" wizard steps and had no relation to the current
+firmware; it has been removed to avoid confusion.

@@ -336,7 +336,7 @@
               <MiscControls></MiscControls>
               <Define>STM32F40_41xxx,USE_STDPERIPH_DRIVER</Define>
               <Undefine></Undefine>
-              <IncludePath>..\CORE;..\SYSTEM\delay;..\SYSTEM\sys;..\SYSTEM\usart;..\USER;..\FWLIB\inc;..\SYSTEM\time;..\SYSTEM\wheel;..\SYSTEM\ultrasonic;..\SYSTEM\bno085;..\SYSTEM\gps;..\SYSTEM\comm;..\SYSTEM\safety;..\SYSTEM\fault;..\SYSTEM\perf;..\SYSTEM\power;..\FREERTOS\include;..\FREERTOS\portable\RVDS\ARM_CM4F</IncludePath>
+              <IncludePath>..\CORE;..\SYSTEM\bsp;..\SYSTEM\delay;..\SYSTEM\sys;..\SYSTEM\usart;..\USER;..\FWLIB\inc;..\SYSTEM\time;..\SYSTEM\wheel;..\SYSTEM\ultrasonic;..\SYSTEM\bno085;..\SYSTEM\gps;..\SYSTEM\comm;..\SYSTEM\safety;..\SYSTEM\fault;..\SYSTEM\perf;..\SYSTEM\power;..\FREERTOS\include;..\FREERTOS\portable\RVDS\ARM_CM4F</IncludePath>
             </VariousControls>
           </Cads>
           <Aads>
@@ -470,6 +470,11 @@
         <Group>
           <GroupName>SYSTEM</GroupName>
           <Files>
+            <File>
+              <FileName>bsp_system.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\SYSTEM\bsp\bsp_system.c</FilePath>
+            </File>
             <File>
               <FileName>delay.c</FileName>
               <FileType>1</FileType>
