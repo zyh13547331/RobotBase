@@ -158,6 +158,12 @@ uint32_t Timer_GetMeasuredTickCount(void);
 #define MOTOR_LEFT_DIR_INVERT   1
 #define MOTOR_RIGHT_DIR_INVERT  1
 
+// ===== 左右电机通道交叉（按实车接线标定）=====
+// 0 = 逻辑左轮→motor_left/PWM_CH1/TIM3，右轮→motor_right/PWM_CH2/TIM2
+// 1 = 左右接线互换：逻辑左轮→motor_right/PWM_CH2/TIM2，右轮→motor_left/PWM_CH1/TIM3
+// car_v3 当前是“前进正确、左/右转向反” → 置 1。
+#define MOTOR_SWAP_LEFT_RIGHT   1
+
 // ===== 轮速标定 =====
 // 电机（2026-10 更换）：母线 12V，空载输出 183rpm，电机轴 11000rpm，减速比 1:60。
 // 实测：输出轴每转约 3128 counts（控制台 S 命令读取 ENC 差值）。
