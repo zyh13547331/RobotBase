@@ -216,7 +216,7 @@ from x5_protocol import build_down, parse_up, FrameStreamParser, CMD_ENABLE
 
 | 项 | 说明 |
 |---|---|
-| `WHEEL_DIAMETER_MM` | 已按实测填 **50**（主动轮外径 5cm，`timer_config.h`）；履带包覆后的有效直径建议复量 |
+| `WHEEL_DIAMETER_MM` | car_v3 按驱动齿盘分度圆填 **100.46**（R=50.23，`timer_config.h`）；上车后按地面距离法复测 |
 | `PIN_LEFT/RIGHT` 换向语义 | 方向脚"两低"是刹车还是滑行取决于驱动器，需查手册确认 |
 | TIM1 PWM 频率 | 167.8kHz，需按驱动器手册与温升确认；改动后要重新标定 PID 输出量程 |
 | 左编码器 PB4 | 与 NJTRST 复用，需在接/不接调试器两种情况下验证计数 |

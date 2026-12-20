@@ -296,8 +296,8 @@ vL = clamp(vL, -CHASSIS_MAX_WHEEL_MMPS, CHASSIS_MAX_WHEEL_MMPS)
 vR = clamp(vR, -CHASSIS_MAX_WHEEL_MMPS, CHASSIS_MAX_WHEEL_MMPS)
 ```
 
-> ✅ 本车已实测：中心距 `L_mm = 200`（左右履带中心线）、主动轮外径 50mm（已填入固件 `WHEEL_DIAMETER_MM`）。
-> 履带接地长度 190mm（≈中心距的 0.95，比值越大侧滑越严重）→ ①`track_mm` 换算可用 200，
+> ✅ car_v3：中心距 `L_mm = 324`（左右履带中心线）、驱动齿盘分度圆直径 100.46mm（已填入固件 `WHEEL_DIAMETER_MM`）。
+> 履带外廓长 391.2mm（比值越大侧滑越严重）→ ①`track_mm` 换算用 324，
 > 但②**里程计必须再加滑移系数**（见 §5.3）；③最高角速度按理论 `2v/L` 算是 3.0 rad/s，实际会明显偏小，要实标。
 
 ### 5.3 里程计（`/odom`）
@@ -312,7 +312,7 @@ dt = (now - last).nanoseconds / 1e9
 ds = 0.5 * (vL + vR) * 1e-3 * dt               # mm/s → m/s → 米
 dtheta = K_SLIP * (vR - vL) * 1e-3 * dt / (L_mm * 1e-3)
 ```
-> 本车接地 190mm / 中心距 200mm，比值高（侧滑大），`K_SLIP` 很可能在 0.6~0.8 之间，
+> 本车中心距 324mm / 履带外廓长 391.2mm，`K_SLIP` 需按实车重新标定（旧车参考 0.6~0.8），
 > 别拿 1.0 当起点——那会让每次转弯都"转过头"。
 速度用两帧间 `dt`（**用 `time.monotonic()` 或 ROS 时间，不要用上行 `t_ms`**，`t_ms` 只有 ms 分辨率）。
 用 `nav_msgs/Odometry` 时记得填 `header.frame_id="odom"`、`child_frame_id="base_link"`，
@@ -337,7 +337,7 @@ class ChassisDriver(Node):
         super().__init__("chassis_driver")
         self.declare_parameter("port", "/dev/ttyUSB0")
         self.declare_parameter("baud", 115200)
-        self.declare_parameter("track_mm", 200.0)      # 实测：左右履带中心线距离
+        self.declare_parameter("track_mm", 324.0)      # car_v3：左右履带中心线距离
         self.declare_parameter("slip", 0.75)           # 里程计转向滑移系数（实测标定）
         self.declare_parameter("cmd_period_ms", 20)
 
@@ -531,8 +531,8 @@ GPS 电源（PA15 `GPSON_OFF`）由固件启动时固定使能，协议**没有*
 
 | # | 项 | 现状 | 影响 |
 |---|---|---|---|
-| 1 | **`WHEEL_DIAMETER_MM`** | 已按实测填 **50mm**（主动轮外径；履带包覆后的有效直径建议复量） | 影响 `speed_*` 的 mm/s、限速真值、里程计 |
-| 2 | **轮距 `L_mm`** | 已实测 **200mm**（中心距）；履带接地 190mm | 差速换算；里程计还需滑移系数 |
+| 1 | **`WHEEL_DIAMETER_MM`** | car_v3 填 **100.46mm**（驱动齿盘分度圆直径，R=50.23） | 影响 `speed_*` 的 mm/s、限速真值、里程计 |
+| 2 | **轮距 `L_mm`** | car_v3 填 **324mm**（履带中心距） | 差速换算；里程计还需滑移系数 |
 | 3 | 编码器标定 | `WHEEL_COUNTS_PER_REV = 3120`（新电机实测：输出轴 1 圈 ≈ 3128 counts） | 不匹配会让轮速 rps / mm/s 全线偏移 |
 | 4 | 物理层 | 当前是板内 TTL，长线不可靠 | 长走线/靠近动力线 → 考虑 RS-485 或加隔离 |
 | 5 | 硬件安全链 | 急停输入 / 驱动器 EN / TIM1 Break / 低压 **均未接线** | 安全完全依赖软件 + 通信；详见 `TOOLS/ACCEPTANCE.md` §4 |
@@ -580,7 +580,7 @@ python TOOLS/fault_inject.py --port /dev/ttyUSB0
 | `rx_err_cnt` 持续增长 | **你发的帧**格式/CRC 错 | 是否用了旧版协议（v1 累加和）？直接用 `build_down()` |
 | `tx_drop_cnt` 增长 | 上行拥塞 | 别把上行周期改密；检查 Tx 环（256B）是否被卡 |
 | 一挂 `cmd_vel` 就慢 | 收线程占了回调线程 | 串口 IO 移到独立线程 |
-| 里程计越走越偏 | 转向滑移未修正（`K_SLIP`） | 原地转半圈标定 `K_SLIP`；轮径已实测 50mm |
+| 里程计越走越偏 | 转向滑移未修正（`K_SLIP`） | 原地转半圈标定 `K_SLIP`；轮径已按 car_v3 填 100.46mm |
 | 急停解不掉 | 只发了 `ENABLE` | 必须显式 `CMD_CLEAR_ESTOP` |
 
 ---

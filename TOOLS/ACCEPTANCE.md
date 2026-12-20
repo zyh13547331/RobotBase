@@ -172,7 +172,7 @@
 | 9.1 | 左编码器 PB4 与 NJTRST 复用 | 分别在"接调试器"和"不接调试器"下验证 TIM3 计数一致 | ☐ |
 | 9.2 | 编码器回绕假设 | 相邻采样增量必须远小于 32768；高转速下验证 `ENC` 计数不跳变 | ☐ |
 | 9.3 | 右轮 PWM 接线 | 确认已从 PD12 改到 PE11 | ☐ |
-| 9.4 | 轮径标定 | `WHEEL_DIAMETER_MM=50`（实测主动轮外径 5cm）；若履带包覆使有效直径变大，复量后修正 | ☐ |
+| 9.4 | 轮径标定 | `WHEEL_DIAMETER_MM=100.46`（car_v3 齿盘分度圆直径）；上车后按地面距离法复测 | ☐ |
 | 9.5 | 驱动器输入语义 | 方向脚"两低"到底是刹车还是滑行、PWM=0 时电机状态，需查手册确认；必要时调整 `Motor_SafeStop()` | ☐ |
 | 9.6 | 换向静默是否足够 | `MOTOR_DIR_DEADTIME_TICKS=7`（70ms）对当前驱动器是否足够，必要时加大 | ☐ |
 | 9.7 | GPS 波特率/模块配置 | `GPS_Init(9600)` 与模块实际输出一致 | ☐ |
@@ -211,7 +211,7 @@
 | 项 | 位置 | 现值 |
 |---|---|---|
 | 编码器分辨率 | `timer_config.h` `WHEEL_COUNTS_PER_REV` | 3120 counts/圈（实测 1 圈 ≈ 3128） |
-| 主动轮直径 | `timer_config.h` `WHEEL_DIAMETER_MM` | 50mm（实测） |
+| 驱动齿盘分度圆直径 | `timer_config.h` `WHEEL_DIAMETER_MM` | 100.46mm（car_v3） |
 | 速度上限 | `chassis.h` `CHASSIS_MAX_WHEEL_MMPS` | 300mm/s（=1.91rps），Py 侧已同步 |
 | 加/减速斜坡 | `chassis.h` | 500 / 1000 mm/s² |
 | 反向保护阈值 | `chassis.h` `CHASSIS_REVERSE_EPS_MMPS` | 200mm/s |
@@ -219,7 +219,7 @@
 | PID 初值 | `timer_config.h` | Kp 0.14 / Ki 0.23（按 3120 分辨率换算） |
 | 反馈一阶低通 | `motor_control.h` | 启用，tau=30ms |
 | 原地转向策略 | `chassis.h` `CHASSIS_PIVOT_MODE` | 1（限速 50%） |
-| 上位机轮距 / 滑移系数 | `X5_DRIVER_GUIDE.md` | track 200mm / K_SLIP 0.75（待标定） |
+| 上位机轮距 / 滑移系数 | `X5_DRIVER_GUIDE.md` | track 324mm（car_v3） / K_SLIP 待标定 |
 
 ### 11.2 待实测（阻塞项，未完成前不建议装车跑闭环）
 

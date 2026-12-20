@@ -155,22 +155,14 @@ uint32_t Timer_GetMeasuredTickCount(void);
 //   校验：183rpm = 3.05rps，对应空载上限 3.05 x 3120 = 9516 counts/s。
 //   分辨率：2rps 时每 10ms 约 62 counts，±1 count 约相当于 ±0.016rps。
 #define WHEEL_COUNTS_PER_REV  3120
-// 履带几何：主动轮外径 50mm，左右中心距 200mm，履带接地长 190mm。
-//   履带车不能用主动轮外径直接换算线速度：履带包覆在轮外侧，
-//   每转实际前进的距离是履带节圆周长，大于 pi*50
-//   （主动轮 50mm + 履带厚度约 9mm x 2，约 68mm）。
-//   若按 50mm 计算，理论上限仅 479mm/s（约 1.6 倍原限速），
-//   与实测"满占空比可达限速两倍以上"矛盾；
-//   按 68mm 计算：192rpm*pi*68/60 = 683mm/s（约 2.28 倍），与实测吻合。
-//   唯一可靠的标定方法为地面距离法：落地直行 1~2m，
-//   counts/mm = ΔENC/Δmm，再反推 D_eff = 3120 / counts_per_mm / pi
-//   （见 TOOLS/ACCEPTANCE.md 9.4）。
-// 2026-11-19 地面距离法实测标定（编码器符号修正后）：
-//   两轮独立测量的比值一致（2.073/1.65=1.257、1.457/1.17=1.245），
-//   系统性多报约 25%，因此按 68mm（含履带厚度估算）计算的结果不成立。
-//   D_new = 68 x 1.65/2.073 = 54.1，取 54。
-//   counts/mm = 3120/(pi*54) = 18.4
-#define WHEEL_DIAMETER_MM     54        // 等效直径（含履带厚度），2026-11 地面实测标定
+// 履带几何（car_v3）：驱动齿盘分度圆半径 R=50.23mm，即直径 100.46mm；
+//   左右履带中心距 324mm（齿盘/履带中心 Y=±162mm），
+//   履带外廓长 391.2mm / 宽 60mm / 高 132.2mm。
+//   注意：46.23mm 是齿盘外径/齿顶半径，里程换算必须用分度圆 R=50.23。
+// 2026-11-19 旧车地面距离法实测标定记录：D_eff=54mm（旧主动轮）；
+//   换 car_v3 后按建模描述改用分度圆直径 100.46mm：
+//   counts/mm = 3120/(pi*100.46) = 9.886
+#define WHEEL_DIAMETER_MM     100.46f   // car_v3 驱动齿盘分度圆直径（mm）
 
 // ===== 轮速单位换算（全工程共用）=====
 //   rps      = counts/s / WHEEL_COUNTS_PER_REV
@@ -187,13 +179,13 @@ uint32_t Timer_GetMeasuredTickCount(void);
 // 以下为初值，需台架实测整定。
 // PID_*_SPEED_RPS 仅为参考值，不参与运行：实际 setpoint 由下行帧经
 // Chassis 限幅/斜坡后给出（Chassis_GetSetpointLeft/Right）。
-#define PID_LEFT_SPEED_RPS    1.5f                        // 目标轮速（转/秒）→ 4680 counts/s ≈ 236 mm/s
+#define PID_LEFT_SPEED_RPS    1.5f                        // 目标轮速（转/秒）→ 4680 counts/s ≈ 473 mm/s
 #define PID_LEFT_KP           0.14f
 #define PID_LEFT_KI           0.23f
 #define PID_LEFT_KD           0.0f
 #define PID_LEFT_SETPOINT     (PID_LEFT_SPEED_RPS * WHEEL_COUNTS_PER_REV)   // = SPEED_RPS×3120
 
-#define PID_RIGHT_SPEED_RPS   1.5f                        // 目标轮速（转/秒）→ 4680 counts/s ≈ 236 mm/s
+#define PID_RIGHT_SPEED_RPS   1.5f                        // 目标轮速（转/秒）→ 4680 counts/s ≈ 473 mm/s
 #define PID_RIGHT_KP          0.14f
 #define PID_RIGHT_KI          0.23f
 #define PID_RIGHT_KD          0.0f
