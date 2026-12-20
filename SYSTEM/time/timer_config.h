@@ -91,9 +91,11 @@ extern volatile uint32_t time_ms;
 //               但 TIM3/TIM2 计数递减，两路输入极性均需反相。
 //   2026-11-19  对调 DIR 引脚（PB12<->13、PB14<->15）后复测：
 //               前进时两轮反馈均为负值，故两路各再翻转一次。
+//   2026-12-20  car_v3：电机装向与旧车相反，MOTOR_*_DIR_INVERT 已置 1；
+//               同时编码器极性与旧车相反，ENC_*_INVERT 左右各取反一次。
 //   当前取值满足"正 PWM + 正方向 = 前进 = 计数递增"。
-#define ENC_LEFT_INVERT     1
-#define ENC_RIGHT_INVERT    0
+#define ENC_LEFT_INVERT     0
+#define ENC_RIGHT_INVERT    1
 
 // 4. 系统定时器（CTRL_TICK_MS 中断）
 #define SYS_TIM             TIM6
@@ -150,9 +152,9 @@ uint32_t Timer_GetMeasuredTickCount(void);
 
 // ===== 电机输出方向软件反相（按实车安装方向标定）=====
 // 0 = 不反相（旧车）；1 = 反相（car_v3 电机装向相对旧车相反、按前进却倒转时设 1）。
-// 只改电机功率输出方向；编码器反馈方向由 ENC_*_INVERT 决定：
-//   给正前进指令时若 /diagnostics 的 speed_left/right 为负，
-//   把对应侧的 ENC_*_INVERT 取反（左右独立，逐侧确认）。
+// 注意：电机功率方向翻转后，编码器极性必须同步翻转（ENC_*_INVERT），
+//   否则闭环会把反馈当负值，PID 输出饱和、速度拉满。
+//   验证：正前进指令下 /diagnostics 的 speed_left/right 必须为正。
 #define MOTOR_LEFT_DIR_INVERT   1
 #define MOTOR_RIGHT_DIR_INVERT  1
 
