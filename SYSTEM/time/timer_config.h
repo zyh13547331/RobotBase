@@ -148,6 +148,14 @@ uint32_t Timer_GetMeasuredTickCount(void);
 #define RIGHT_DIR2_PORT     GPIOB
 #define RIGHT_DIR2_PIN      GPIO_Pin_14    // 原 GPIO_Pin_15
 
+// ===== 电机输出方向软件反相（按实车安装方向标定）=====
+// 0 = 不反相（旧车）；1 = 反相（car_v3 电机装向相对旧车相反、按前进却倒转时设 1）。
+// 只改电机功率输出方向；编码器反馈方向由 ENC_*_INVERT 决定：
+//   给正前进指令时若 /diagnostics 的 speed_left/right 为负，
+//   把对应侧的 ENC_*_INVERT 取反（左右独立，逐侧确认）。
+#define MOTOR_LEFT_DIR_INVERT   1
+#define MOTOR_RIGHT_DIR_INVERT  1
+
 // ===== 轮速标定 =====
 // 电机（2026-10 更换）：母线 12V，空载输出 183rpm，电机轴 11000rpm，减速比 1:60。
 // 实测：输出轴每转约 3128 counts（控制台 S 命令读取 ENC 差值）。

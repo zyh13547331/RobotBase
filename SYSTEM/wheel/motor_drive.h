@@ -23,6 +23,7 @@ typedef struct {
     int32_t last_encoder_count;
     uint16_t last_raw;          // 上一次读到的原始计数器值（用于差分回绕处理）
     uint8_t  dir_current;       // 当前方向状态 1/-1/0（用于换向静默判断）
+    uint8_t  dir_invert;        // 1 = Motor_SetDirection 输出前软件反相（适配电机装向）
 
     // 计算出的速度
     float speed_rps;    // 转/秒

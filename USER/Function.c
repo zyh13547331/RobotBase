@@ -116,6 +116,7 @@ void Init(void)
     motor_left.dir2_port = LEFT_DIR2_PORT;
     motor_left.dir2_pin = LEFT_DIR2_PIN;
     motor_left.encoder_tim = ENC_LEFT_TIM;
+    motor_left.dir_invert = MOTOR_LEFT_DIR_INVERT;
     Motor_Init(&motor_left);
 
     motor_right.pwm_tim = PWM_RIGHT_TIM; // 右轮 PWM 与左轮同用 TIM1（已整合）
@@ -126,6 +127,7 @@ void Init(void)
     motor_right.dir2_port = RIGHT_DIR2_PORT;
     motor_right.dir2_pin = RIGHT_DIR2_PIN;
     motor_right.encoder_tim = ENC_RIGHT_TIM;
+    motor_right.dir_invert = MOTOR_RIGHT_DIR_INVERT;
     Motor_Init(&motor_right);
 
     // 6) PID 参数（dt 与控制周期严格一致）
