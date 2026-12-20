@@ -245,9 +245,7 @@
 | 芯片 | — | GD32F407VET6（LQFP100 / 512KB Flash）；原 STM32F407ZGT6（LQFP144）已弃用 |
 | GPS 引脚 | `gps.c` | PG9/PG14 → **PC6(TX)/PC7(RX)**（LQFP100 无 PORT G） |
 | 左右编码器映射 | `timer_config.h` | `ENC_LEFT_*=TIM3/PB4~PB5`，`ENC_RIGHT_*=TIM2/PA0~PA1`（已固件对调） |
-| 编码器计数方向 | `timer_config.h` | `ENC_LEFT_INVERT=0` / `ENC_RIGHT_INVERT=1`（car_v3） |
-| 电机输出反相 | `timer_config.h` | `MOTOR_LEFT_DIR_INVERT=1` / `MOTOR_RIGHT_DIR_INVERT=1`（car_v3） |
-| 左右电机通道 | `timer_config.h` | `MOTOR_SWAP_LEFT_RIGHT=1`（car_v3 左右接线交叉） |
+| 编码器计数方向 | `timer_config.h` | `ENC_LEFT_INVERT=1` / `ENC_RIGHT_INVERT=0`（随物理轮子，保持不变） |
 | IWDG 时钟 | `fault_log.c` | IRC32K 40kHz / 64，reload 625（标称 1s） |
 | HSE 起振超时 | `stm32f4xx.h` | `HSE_STARTUP_TIMEOUT = 0x0FFFF` |
 | 时钟/启动文件 | — | 沿用 ST 的 `system_stm32f4xx.c` / `startup_stm32f40_41xxx.s`（PLL 寄存器兼容，StdPeriph 库照用） |

@@ -116,7 +116,6 @@ void Init(void)
     motor_left.dir2_port = LEFT_DIR2_PORT;
     motor_left.dir2_pin = LEFT_DIR2_PIN;
     motor_left.encoder_tim = ENC_LEFT_TIM;
-    motor_left.dir_invert = MOTOR_LEFT_DIR_INVERT;
     Motor_Init(&motor_left);
 
     motor_right.pwm_tim = PWM_RIGHT_TIM; // 右轮 PWM 与左轮同用 TIM1（已整合）
@@ -127,7 +126,6 @@ void Init(void)
     motor_right.dir2_port = RIGHT_DIR2_PORT;
     motor_right.dir2_pin = RIGHT_DIR2_PIN;
     motor_right.encoder_tim = ENC_RIGHT_TIM;
-    motor_right.dir_invert = MOTOR_RIGHT_DIR_INVERT;
     Motor_Init(&motor_right);
 
     // 6) PID 参数（dt 与控制周期严格一致）
@@ -150,14 +148,8 @@ void Init(void)
     pid_right.dt = PID_DT;
 
     // 7) 轮控制器（含换向静默与安全停车）
-#if MOTOR_SWAP_LEFT_RIGHT
-    // 左右硬件通道交叉：逻辑左轮走原右轮通道（TIM2），逻辑右轮走原左轮通道（TIM3）
-    Wheel_Init(&wheel_left,  &motor_right, &pid_left);
-    Wheel_Init(&wheel_right, &motor_left,  &pid_right);
-#else
     Wheel_Init(&wheel_left,  &motor_left,  &pid_left);
     Wheel_Init(&wheel_right, &motor_right, &pid_right);
-#endif
 
     // 8) 安全监督器：会读取上电时的故障锁存（如看门狗复位）
     memset(&comm_up, 0, sizeof(comm_up));
@@ -416,8 +408,7 @@ void Debug_PrintStatus(void)
            (long)Chassis_GetSetpointLeft(), (long)Chassis_GetSetpointRight(),
            (double)Wheel_GetSpeed(&wheel_left), (double)Wheel_GetSpeed(&wheel_right));
     printf("ENC   L:%ld  R:%ld\r\n",
-           (long)wheel_left.motor->encoder_count,
-           (long)wheel_right.motor->encoder_count);
+           (long)motor_left.encoder_count, (long)motor_right.encoder_count);
     printf("ENCR  T3:%lu  T2:%lu  (raw CNT)\r\n",
            (unsigned long)TIM_GetCounter(ENC_LEFT_TIM),
            (unsigned long)TIM_GetCounter(ENC_RIGHT_TIM));

@@ -45,11 +45,6 @@ void Motor_SetPWM(Motor_HandleTypeDef* motor, int32_t pwm) {
 void Motor_SetDirection(Motor_HandleTypeDef* motor, int8_t dir) {
     if (motor == 0 || motor->dir1_port == 0 || motor->dir2_port == 0) return;
 
-    // 装车方向不同（如 car_v3）时只反转功率输出方向，不改变上层“正=前进”的约定
-    if (motor->dir_invert && dir != 0) {
-        dir = (int8_t)(-dir);
-    }
-
     if (dir == 1) {
         GPIO_SetBits(motor->dir1_port, motor->dir1_pin);
         GPIO_ResetBits(motor->dir2_port, motor->dir2_pin);
