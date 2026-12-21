@@ -43,6 +43,22 @@ App A/B 源码相同，只是链接地址与 `APP_IMAGE_SLOT` / `VECT_TAB_OFFSET
 3. 上电 Bootloader 检测到没有 Metadata，会自动把 Slot A 探测建档并启动；
 4. 后续现场升级只需要 X5 通过串口发新镜像，不再需要 ST-Link/Keil。
 
+### Keil 一键下载（LOAD）步骤
+
+Bootloader 和 App 是两个独立工程，**一键下载只会烧当前打开的工程**：
+
+1. 打开 `USER/Bootloader.uvprojx`，直接点 Keil 的 **LOAD / 按 F8**
+   → 烧录 `Bootloader.hex` 到 `0x08000000`；
+2. 再打开 `USER/Template.uvprojx`，同样点 **LOAD / 按 F8**
+   → 烧录 `Template.hex`（App A）到 `0x08020000`；
+3. 复位/重新上电，USART1 应看到 `===== RobotBase Bootloader v1 =====`。
+
+`USER/Bootloader.uvoptx` / `USER/App_B.uvoptx` 已复用 `Template.uvoptx`
+的 ST-Link 配置。若 Keil 提示找不到仿真器，检查：
+`魔术棒 → Debug` 选 “ST-Link Debugger” → Settings 能识别；
+`Utilities → Settings → Flash Download` 选中 `GD32F4xx_512KB` 且擦除方式选
+**Erase Sectors**（不要选 Erase Full Chip，否则刷 App A 会把 Bootloader 擦掉）。
+
 ## 3. 升级流程（X5 侧）
 
 运行前必须在 X5 上停掉 ROS 整机栈（释放 `/dev/ttyS1`）：
