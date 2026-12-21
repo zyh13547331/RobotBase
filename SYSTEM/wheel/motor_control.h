@@ -22,9 +22,9 @@
 #define MOTOR_SAFE_STOP_HOLD_TICKS 20       // 安全停车后禁止驱动的拍数（=200ms）
 
 // ===== 反馈一阶低通 =====
-// 履带启动/转向打滑时，10ms 速度差分会出现尖刺；编码器 780 counts/圈，
-// 2rps 时每拍仅约 15.6 counts，±1 count 的量化误差约等于 ±0.13rps，
-// 若直接送入 PID 会造成 PWM 抖动。
+// 履带启动/转向打滑时，10ms 速度差分会出现尖刺；编码器 3120 counts/圈
+// （WHEEL_COUNTS_PER_REV），2rps 时每拍约 62 counts，
+// ±1 count 的量化误差约等于 ±0.016rps，若直接送入 PID 会造成 PWM 抖动。
 // 滤波只作用于送入 PID 的反馈；Wheel_GetSpeed() 仍返回原始值。
 // tau 越大越平稳但响应越慢，30ms 约等于 3 拍；ENABLE=0 时为直通。
 #define MOTOR_SPEED_LPF_ENABLE     1
