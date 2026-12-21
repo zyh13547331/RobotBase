@@ -1,5 +1,6 @@
 #include "function.h"
 #include "usart.h"
+#include "ota_meta.h"
 #include "FreeRTOS.h"
 #include "task.h"
 #include <string.h>
@@ -485,11 +486,65 @@ void Debug_PrintPerf(void)
     printf("--------------------------------------\r\n");
 }
 
+// ============================================================
+//  App 侧 OTA 控制（只处理 ENTER/QUERY；具体擦写由 Bootloader 做）
+// ============================================================
+static uint32_t App_OtaVersion(void)
+{
+    OtaMeta_t m;
+
+    if (!OtaMeta_Load(&m)) {
+        return 0u;
+    }
+    if (OtaSlot_IsImageValid(&m, APP_IMAGE_SLOT)) {
+        return m.slot[APP_IMAGE_SLOT].version;
+    }
+    return OtaMeta_SlotVersion(&m, m.active_slot);
+}
+
+static void App_OtaHandleCtrl(const OtaCtrl_t *c)
+{
+    if (c == 0) {
+        return;
+    }
+    if (c->op == OTA_OP_QUERY) {
+        Comm_SendOtaUp(OTA_OP_QUERY, OTA_STATUS_OK,
+                       (uint32_t)APP_IMAGE_SLOT, App_OtaVersion());
+        return;
+    }
+    if (c->op == OTA_OP_ENTER) {
+        // 先锁存急停/安全停车，等控制拍把 PWM 关掉后再回复并复位
+        Chassis_RequestEstop();
+        vTaskDelay(pdMS_TO_TICKS(30));
+        Comm_SendOtaUp(OTA_OP_ENTER, OTA_STATUS_OK,
+                       (uint32_t)APP_IMAGE_SLOT, App_OtaVersion());
+        Comm_WaitTxIdle(200u);
+        OtaRtc_RequestBoot();
+        NVIC_SystemReset();
+        for (;;) { __asm volatile("nop"); }
+    }
+    Comm_SendOtaUp(c->op, OTA_STATUS_BAD_CMD, 0u, 0u);
+}
+
 void Robot_CommTask(void)
 {
+    static uint8_t s_ota_confirm = 0u;
+
     for (;;) {
+        OtaCtrl_t octrl;
+
         Comm_Poll();
         Console_Task();
+        if (Comm_GetOtaCtrl(&octrl)) {
+            App_OtaHandleCtrl(&octrl);
+        }
+        // 稳定运行 5s（500 个 10ms tick）后置 RTC 确认标志，供 Bootloader
+        // 在下次复位时把 pending 槽正式提升为 active；崩溃/看门狗复位前
+        // 写不到这个标志，Bootloader 就会自动回滚旧槽。
+        if (!s_ota_confirm && time_ms >= 500u) {
+            s_ota_confirm = 1u;
+            OtaRtc_SetConfirmed();
+        }
         Comm_Task();
         vTaskDelay(pdMS_TO_TICKS(10));
     }

@@ -306,8 +306,16 @@
 /*!< Uncomment the following line if you need to relocate your vector Table in
      Internal SRAM. */
 /* #define VECT_TAB_SRAM */
-#define VECT_TAB_OFFSET  0x00 /*!< Vector Table base offset field. 
-                                   This value must be a multiple of 0x200. */
+#ifndef VECT_TAB_OFFSET
+  #if defined(VECT_TAB_OFFSET_OVERRIDE)
+    /* A/B 槽应用工程通过 Keil Define 传入：A=0x20000，B=0x40000 */
+    #define VECT_TAB_OFFSET  VECT_TAB_OFFSET_OVERRIDE
+  #else
+    /* Bootloader / 旧的单镜像工程：向量表在 0x08000000 */
+    #define VECT_TAB_OFFSET  0x00
+  #endif
+#endif
+/*!< Vector Table base offset field. 必须是 0x200 的倍数 */
 /******************************************************************************/
 
 /************************* PLL Parameters *************************************/

@@ -19,11 +19,18 @@ RDK X5  ──USART2(115200, 二进制帧)──  GD32F407VET6  ──PWM/方向
 
 ```bash
 # 1) 编译（Keil 命令行，可做 CI 构建门禁）
-"D:\Keil5\UV4\UV4.exe" -r USER/Template.uvprojx -j0 -o build.log
-#    期望：0 Error(s), 0 Warning(s)
+#    引入 OTA Bootloader 后有三个工程（地址不同，必须分别构建）：
+#      Bootloader: USER/Bootloader.uvprojx -> OBJ_BOOT/Bootloader.hex (0x08000000)
+#      App A:      USER/Template.uvprojx   -> OBJ_A/Template.hex      (0x08020000)
+#      App B:      USER/App_B.uvprojx      -> OBJ_B/Template_B.hex    (0x08040000)
+"D:\Keil5\UV4\UV4.exe" -r USER/Bootloader.uvprojx -j0 -o build_boot.log
+"D:\Keil5\UV4\UV4.exe" -r USER/Template.uvprojx   -j0 -o build_a.log
+"D:\Keil5\UV4\UV4.exe" -r USER/App_B.uvprojx      -j0 -o build_b.log
+#    每个都期望：0 Error(s), 0 Warning(s)
 
-# 2) 主机侧协议测试（不需要硬件，34 项）
+# 2) 主机侧协议测试（不需要硬件，34 项）+ OTA 离线测试
 python TOOLS/test_rdk_x5_protocol.py -v
+python TOOLS/test_gd32_ota.py
 
 # 3) 上位机侧工具自检（不需要硬件）
 python TOOLS/rdk_x5_comm.py --selftest
@@ -34,6 +41,9 @@ python TOOLS/rdk_x5_comm.py /dev/ttyS3 --speed 200      # RDK X5 上
 
 # 5) 通信/安全故障注入（11 个用例，含失联、急停锁存、坏 CRC、半帧…）
 python TOOLS/fault_inject.py --port COM7
+
+# 6) 固件 OTA（详见 TOOLS/OTA.md；X5 上先停 ROS 整机栈释放 /dev/ttyS1）
+python TOOLS/gd32_ota.py --port /dev/ttyS1 --query
 ```
 
 烧录后 USART1 会打印启动横幅，正常应包含：

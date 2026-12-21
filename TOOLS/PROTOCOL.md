@@ -224,3 +224,14 @@ ser.write(build_down(seq=seq, target_left=200, target_right=200, flags=CMD_ENABL
 | 错误帧拒绝/重同步/丢字节 | 同上（含单比特翻转、半帧、噪声、丢字节 4 类注入） | 需上机确认 |
 | 通信与安全联锁 | `python TOOLS/fault_inject.py --port COMx`（11 个用例） | 需上机确认 |
 | 实机安全验收 | 见 `TOOLS/ACCEPTANCE.md` | 待做 |
+
+---
+
+## 8. 固件 OTA 协议（Bootloader / A-B 双分区）
+
+固件远程升级复用同一 USART2 和同一 `AA 55 | len | type | payload | crc16 | BB`
+帧包络，新增 `type=0x10`（OTA_CTRL，X5→GD32）与 `type=0x12`（OTA_UP，
+GD32→X5）。`0x01/0x02` 底盘遥测/命令协议保持不变。
+
+完整的 Flash 布局、A/B 槽位、Metadata、升级/回滚流程与 `TOOLS/gd32_ota.py`
+用法见 [`TOOLS/OTA.md`](OTA.md)。

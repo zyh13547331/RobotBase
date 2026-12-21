@@ -1,5 +1,8 @@
 # Keil MDK 构建产物
 OBJ/
+OBJ_A/
+OBJ_B/
+OBJ_BOOT/
 *.o
 *.d
 *.crf

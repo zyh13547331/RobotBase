@@ -4,6 +4,7 @@
 #include "stm32f4xx.h"
 #include "timer_config.h"   // 轮速单位换算宏 / time_ms
 #include "comm_protocol.h"  // 与平台无关的帧格式、CRC、解析状态机
+#include "ota_protocol.h"   // X5<->GD32 固件 OTA 帧
 #include <stdint.h>
 
 // ============================================================
@@ -64,6 +65,13 @@ void    Comm_Poll(void);
 void    Comm_SendUp(Comm_UpPayload_t *data);
 // 1 = 取到一帧尚未处理的下行命令（取后清标志）
 uint8_t Comm_GetDown(Comm_DownCmd_t *cmd);
+// 1 = 取到一帧 OTA_CTRL（App 只用 ENTER/QUERY；取后清标志）
+uint8_t Comm_GetOtaCtrl(OtaCtrl_t *out);
+// 发送一帧 OTA_UP 回应（走同一 TX 环，整帧原子入队）
+void    Comm_SendOtaUp(uint8_t op, uint8_t status, uint32_t offset,
+                       uint32_t value);
+// 等待 TX 环与 USART 发送完成（进入 Bootloader 复位前必须调用）
+void    Comm_WaitTxIdle(uint32_t timeout_ms);
 uint8_t Comm_IsLinkAlive(void);
 uint32_t Comm_GetLastDownTick(void);
 void    Comm_GetStats(Comm_Stats_t *st);

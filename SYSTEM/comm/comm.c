@@ -2,6 +2,11 @@
 #include "usart.h"      // UART_ClearErrors
 #include <string.h>
 
+// OTA_CTRL 帧独立解析器（与 19B 下行命令并行喂同一字节流）
+static OtaRx_t   s_ota_rx;
+static OtaCtrl_t s_ota_ctrl;
+static volatile uint8_t s_ota_ctrl_ready = 0u;
+
 // ============================================================
 //  USART2 传输层实现
 //   收：DMA1_Stream5 循环模式 -> IDLE 中断搬运 -> 512B 软件环 -> 主循环解析
@@ -107,9 +112,16 @@ void Comm_Init(void) {
     s_up_seq         = 0;
     memset(&s_down, 0, sizeof(s_down));
     CommRx_Init(&s_rx);
+    OtaRx_Init(&s_ota_rx);
+    memset(&s_ota_ctrl, 0, sizeof(s_ota_ctrl));
+    s_ota_ctrl_ready = 0u;
 
     RCC_AHB1PeriphClockCmd(RCC_AHB1Periph_GPIOA | RCC_AHB1Periph_DMA1, ENABLE);
     RCC_APB1PeriphClockCmd(RCC_APB1Periph_USART2, ENABLE);
+
+    // 复位 USART2 外设，清除 Bootloader 可能遗留的 RXNEIE/TXEIE/IDLEIE 状态
+    USART_DeInit(USART2);
+    NVIC_ClearPendingIRQ(USART2_IRQn);
 
     // PA2 (TX), PA3 (RX) 复用为 USART2
     GPIO_PinAFConfig(GPIOA, GPIO_PinSource2, GPIO_AF_USART2);
@@ -166,13 +178,35 @@ void Comm_Init(void) {
     s_dma_last_pos = (uint16_t)(COMM_DMA_BUF_SIZE - (uint16_t)DMA_GetCurrDataCounter(COMM_RX_DMA_STREAM));
 }
 
+// 通用整帧入队：检查空间够整帧 -> 写缓冲 -> 原子提交 head
+static uint8_t comm_tx_enqueue(const uint8_t *frame, uint16_t len) {
+    uint16_t free_bytes;
+    uint16_t i;
+    uint16_t head;
+
+    if (frame == 0 || len == 0u) return 0u;
+    free_bytes = (uint16_t)((s_tx_tail + COMM_TX_RING_SIZE - s_tx_head - 1u) & COMM_TX_RING_MASK);
+    if (free_bytes < len) {
+        s_stat_tx_frame_drop++;
+        return 0u;
+    }
+    head = s_tx_head;
+    for (i = 0u; i < len; i++) {
+        s_tx_buf[head] = frame[i];
+        head = (uint16_t)((head + 1u) & COMM_TX_RING_MASK);
+    }
+    s_tx_head = head;
+    s_stat_tx_frames++;
+    if (s_tx_tail != s_tx_head) {
+        USART_ITConfig(USART2, USART_IT_TXE, ENABLE);
+    }
+    return 1u;
+}
+
 // ========== 发送上行帧：整帧原子入队 ==========
 void Comm_SendUp(Comm_UpPayload_t *data) {
     uint8_t  frame[COMM_UP_LEN];
     uint16_t len;
-    uint16_t free_bytes;
-    uint16_t i;
-    uint16_t head;
 
     if (data == 0) return;
 
@@ -182,27 +216,23 @@ void Comm_SendUp(Comm_UpPayload_t *data) {
 
     len = Comm_EncodeUp(data, frame, (uint16_t)sizeof(frame));
     if (len == 0u) return;
+    (void)comm_tx_enqueue(frame, len);
+}
 
-    // 1) 一次性检查剩余空间能否容下整帧，容不下则整帧丢弃（避免半帧上线）
-    free_bytes = (uint16_t)((s_tx_tail + COMM_TX_RING_SIZE - s_tx_head - 1u) & COMM_TX_RING_MASK);
-    if (free_bytes < len) {
-        s_stat_tx_frame_drop++;
-        return;
-    }
+void Comm_SendOtaUp(uint8_t op, uint8_t status, uint32_t offset,
+                    uint32_t value) {
+    uint8_t  frame[24];
+    uint16_t len = Ota_BuildUp(op, status, offset, value,
+                               frame, (uint16_t)sizeof(frame));
+    if (len == 0u) return;
+    (void)comm_tx_enqueue(frame, len);
+}
 
-    // 2) 先写入但不提交 head：中断侧看到的仍是旧 head，
-    //    因此不会发出半帧
-    head = s_tx_head;
-    for (i = 0; i < len; i++) {
-        s_tx_buf[head] = frame[i];
-        head = (uint16_t)((head + 1u) & COMM_TX_RING_MASK);
-    }
-
-    // 3) 一次性提交（16 位对齐写是原子的），再启动 TXE
-    s_tx_head = head;
-    s_stat_tx_frames++;
-    if (s_tx_tail != s_tx_head) {
-        USART_ITConfig(USART2, USART_IT_TXE, ENABLE);
+void Comm_WaitTxIdle(uint32_t timeout_ms) {
+    uint32_t start = time_ms;
+    while (s_tx_tail != s_tx_head ||
+           USART_GetFlagStatus(USART2, USART_FLAG_TC) == RESET) {
+        if ((uint32_t)(time_ms - start) > timeout_ms) break;
     }
 }
 
@@ -225,6 +255,16 @@ void Comm_Poll(void) {
             s_down_sticky   |= (uint8_t)(s_down.flags & (uint8_t)COMM_FLAG_STICKY_MASK);
             s_last_down_tick = now;
         }
+        if (OtaRx_Push(&s_ota_rx, b)) {
+            if (s_ota_rx.len >= 8u) {
+                uint8_t pay_len = (uint8_t)(s_ota_rx.len - 7u);
+                OtaCtrl_t tmp;
+                if (Ota_ParseCtrl(&s_ota_rx.buf[4], pay_len, &tmp)) {
+                    s_ota_ctrl = tmp;
+                    s_ota_ctrl_ready = 1u;
+                }
+            }
+        }
         s_last_byte_tick = now;
     }
 
@@ -232,6 +272,10 @@ void Comm_Poll(void) {
     if (CommRx_IsMidFrame(&s_rx) &&
         ((now - s_last_byte_tick) > (uint32_t)COMM_RX_FRAME_TIMEOUT_TICKS)) {
         CommRx_Timeout(&s_rx);
+    }
+    if (s_ota_rx.state != COMM_RX_H1 &&
+        ((now - s_last_byte_tick) > (uint32_t)COMM_RX_FRAME_TIMEOUT_TICKS)) {
+        OtaRx_Init(&s_ota_rx);
     }
 
     // 4) 软件环使用峰值（用于判断主循环是否跟得上）
@@ -252,6 +296,14 @@ uint8_t Comm_GetDown(Comm_DownCmd_t *cmd) {
     s_down_sticky = 0u;
 
     s_down_ready = 0u;
+    return 1u;
+}
+
+uint8_t Comm_GetOtaCtrl(OtaCtrl_t *out) {
+    if (out == 0) return 0u;
+    if (!s_ota_ctrl_ready) return 0u;
+    *out = s_ota_ctrl;
+    s_ota_ctrl_ready = 0u;
     return 1u;
 }
 

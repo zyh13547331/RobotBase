@@ -59,7 +59,7 @@ RDK X5 <-> GD32F407VET6 协议编解码（与 SYSTEM/comm/comm_protocol.c 严格
     并进入 LINK_LOST -> 直接安全停车（关 PWM + 清方向 + 清 PID）。
   * flags bit0=0 会进入 DISABLED（软停车，bit0 恢复 1 可自动恢复）。
   * flags bit3=1 会【锁存】急停，必须用 flags bit1=1 显式解除（且链路有效）。
-  * 单帧目标超过 ±300mm/s 会在 STM32 侧被裁剪到上限；
+  * 单帧目标超过 ±500mm/s 会在 STM32 侧被裁剪到上限；
     超过 ±2000mm/s 的原始值先被夹住再限幅。
   * 底盘还有加速度斜坡(500mm/s² 加速 / 1000mm/s² 减速)、反向保护
     （车轮还在转时不会反向驱动）与原地转向限速(CHASSIS_PIVOT_SCALE=50%)。
@@ -481,6 +481,199 @@ class FrameStreamParser:
         return self.state != self.RX_H1
 
 
+# ======================= 固件 OTA 协议（X5 <-> GD32 Bootloader）=======================
+OTA_TYPE_CTRL = 0x10
+OTA_TYPE_UP = 0x12
+OTA_FRAME_MAX = 255
+OTA_DATA_CHUNK_MAX = 128
+OTA_UP_LEN = 17
+
+OTA_OP_ENTER = 0x01
+OTA_OP_QUERY = 0x02
+OTA_OP_BEGIN = 0x03
+OTA_OP_DATA = 0x04
+OTA_OP_END = 0x05
+OTA_OP_ACTIVATE = 0x06
+OTA_OP_ABORT = 0x07
+
+OTA_STATUS_OK = 0x00
+OTA_STATUS_BAD_CMD = 0x01
+OTA_STATUS_BAD_ARG = 0x02
+OTA_STATUS_FLASH_ERR = 0x03
+OTA_STATUS_CRC_ERR = 0x04
+OTA_STATUS_NO_SESSION = 0x05
+OTA_STATUS_BAD_OFFSET = 0x06
+OTA_STATUS_TOO_LARGE = 0x07
+OTA_STATUS_BUSY = 0x08
+
+OTA_STATUS_NAMES = {
+    0: "OK", 1: "BAD_CMD", 2: "BAD_ARG", 3: "FLASH_ERR", 4: "CRC_ERR",
+    5: "NO_SESSION", 6: "BAD_OFFSET", 7: "TOO_LARGE", 8: "BUSY",
+}
+
+
+@dataclass
+class OtaUp:
+    op: int
+    status: int
+    offset: int
+    value: int
+
+    @property
+    def status_name(self) -> str:
+        return OTA_STATUS_NAMES.get(self.status, f"?{self.status}")
+
+    def __str__(self) -> str:
+        return (f"OTA_UP op=0x{self.op:02X} status={self.status_name} "
+                f"offset={self.offset} value=0x{self.value:08X}")
+
+
+def _ota_frame(ftype: int, payload: bytes) -> bytes:
+    total = 4 + len(payload) + 3
+    if total > OTA_FRAME_MAX:
+        raise ValueError("OTA frame too large")
+    frame = bytearray([HEAD1, HEAD2, total, ftype]) + payload
+    frame += struct.pack("<H", crc16_ccitt(bytes(frame[2:])))
+    frame.append(TAIL)
+    return bytes(frame)
+
+
+def build_ota_ctrl(op: int, version: int = 0, size: int = 0,
+                   crc32: int = 0, target_slot: int = 0,
+                   offset: int = 0, data: bytes = b"") -> bytes:
+    """构造 OTA_CTRL 帧（X5 -> GD32 Bootloader/App）"""
+    if op == OTA_OP_BEGIN:
+        payload = struct.pack("<BIIIB", op, version & 0xFFFFFFFF,
+                              size & 0xFFFFFFFF, crc32 & 0xFFFFFFFF,
+                              target_slot & 0xFF)
+    elif op == OTA_OP_DATA:
+        if not data or len(data) > OTA_DATA_CHUNK_MAX:
+            raise ValueError("OTA data chunk must be 1..128 bytes")
+        payload = struct.pack("<BI", op, offset & 0xFFFFFFFF) + bytes(data)
+    else:
+        payload = bytes([op & 0xFF])
+    return _ota_frame(OTA_TYPE_CTRL, payload)
+
+
+def build_ota_up(op: int, status: int = OTA_STATUS_OK,
+                 offset: int = 0, value: int = 0) -> bytes:
+    """构造 OTA_UP 帧（参考实现/测试用，固件侧由 Ota_BuildUp 生成）"""
+    payload = struct.pack("<BBII", op & 0xFF, status & 0xFF,
+                          offset & 0xFFFFFFFF, value & 0xFFFFFFFF)
+    return _ota_frame(OTA_TYPE_UP, payload)
+
+
+def parse_ota_up(frame: bytes) -> Optional[OtaUp]:
+    if len(frame) != OTA_UP_LEN:
+        return None
+    if frame[0] != HEAD1 or frame[1] != HEAD2:
+        return None
+    if frame[2] != OTA_UP_LEN or frame[3] != OTA_TYPE_UP or frame[-1] != TAIL:
+        return None
+    if crc16_ccitt(frame[2:OTA_UP_LEN - 3]) != struct.unpack_from(
+            "<H", frame, OTA_UP_LEN - 3)[0]:
+        return None
+    op, status, offset, value = struct.unpack_from("<BBII", frame, 4)
+    return OtaUp(op=op, status=status, offset=offset, value=value)
+
+
+class OtaFrameStreamParser:
+    """可变长度 OTA 帧流解析器（按 len 字段收帧，供 X5 收 OTA_UP 使用）"""
+
+    RX_H1, RX_H2, RX_LEN, RX_TYPE, RX_PAYLOAD, RX_CRC1, RX_CRC2, RX_TAIL = range(8)
+
+    def __init__(self, expect_type: int = OTA_TYPE_UP):
+        self.expect_type = expect_type
+        self.state = self.RX_H1
+        self.idx = 0
+        self.length = 0
+        self.buf = bytearray(OTA_FRAME_MAX)
+        self.stat_ok = 0
+        self.stat_crc_err = 0
+        self.stat_len_err = 0
+        self.stat_type_err = 0
+        self.stat_tail_err = 0
+
+    def _abort(self, byte: int) -> None:
+        self.state = self.RX_H1
+        self.idx = 0
+        if byte == HEAD1:
+            self.buf[0] = byte
+            self.idx = 1
+            self.state = self.RX_H2
+
+    def push(self, byte: int) -> Optional[bytes]:
+        s = self.state
+        if s == self.RX_H1:
+            if byte == HEAD1:
+                self.buf[0] = byte
+                self.idx = 1
+                self.state = self.RX_H2
+        elif s == self.RX_H2:
+            if byte == HEAD2:
+                self.buf[1] = byte
+                self.idx = 2
+                self.state = self.RX_LEN
+            else:
+                self._abort(byte)
+        elif s == self.RX_LEN:
+            self.length = byte
+            if self.length < 8 or self.length > OTA_FRAME_MAX:
+                self.stat_len_err += 1
+                self._abort(byte)
+            else:
+                self.buf[2] = byte
+                self.idx = 3
+                self.state = self.RX_TYPE
+        elif s == self.RX_TYPE:
+            if byte != self.expect_type:
+                self.stat_type_err += 1
+                self._abort(byte)
+            else:
+                self.buf[3] = byte
+                self.idx = 4
+                self.state = self.RX_PAYLOAD
+        elif s == self.RX_PAYLOAD:
+            self.buf[self.idx] = byte
+            self.idx += 1
+            if self.idx >= self.length - 3:
+                self.state = self.RX_CRC1
+        elif s == self.RX_CRC1:
+            self.buf[self.idx] = byte
+            self.idx += 1
+            self.state = self.RX_CRC2
+        elif s == self.RX_CRC2:
+            self.buf[self.idx] = byte
+            self.idx += 1
+            self.state = self.RX_TAIL
+        elif s == self.RX_TAIL:
+            if byte != TAIL:
+                self.stat_tail_err += 1
+                self._abort(byte)
+                return None
+            self.buf[self.idx] = byte
+            want = crc16_ccitt(bytes(self.buf[2:self.length - 3]))
+            got = struct.unpack_from("<H", self.buf, self.length - 3)[0]
+            if want != got:
+                self.stat_crc_err += 1
+                self._abort(byte)
+                return None
+            self.stat_ok += 1
+            frame = bytes(self.buf[:self.length])
+            self.idx = 0
+            self.state = self.RX_H1
+            return frame
+        return None
+
+    def feed(self, data: bytes) -> list:
+        out = []
+        for b in data:
+            f = self.push(b)
+            if f is not None:
+                out.append(f)
+        return out
+
+
 def seq_is_newer(last: int, seq: int) -> bool:
     """与 C 侧 CommSeq_IsNewer() 一致：有符号 16 位回绕语义"""
     d = (seq - last) & 0xFFFF
@@ -504,4 +697,12 @@ __all__ = [
     "crc16_ccitt", "UpFrame", "DownCmd",
     "build_up", "build_down", "parse_up", "parse_down",
     "FrameStreamParser", "seq_is_newer", "ticks_to_ms",
+    "OTA_TYPE_CTRL", "OTA_TYPE_UP", "OTA_FRAME_MAX", "OTA_DATA_CHUNK_MAX",
+    "OTA_UP_LEN", "OTA_OP_ENTER", "OTA_OP_QUERY", "OTA_OP_BEGIN",
+    "OTA_OP_DATA", "OTA_OP_END", "OTA_OP_ACTIVATE", "OTA_OP_ABORT",
+    "OTA_STATUS_OK", "OTA_STATUS_BAD_CMD", "OTA_STATUS_BAD_ARG",
+    "OTA_STATUS_FLASH_ERR", "OTA_STATUS_CRC_ERR", "OTA_STATUS_NO_SESSION",
+    "OTA_STATUS_BAD_OFFSET", "OTA_STATUS_TOO_LARGE", "OTA_STATUS_BUSY",
+    "OTA_STATUS_NAMES", "OtaUp", "build_ota_ctrl", "build_ota_up",
+    "parse_ota_up", "OtaFrameStreamParser",
 ]
