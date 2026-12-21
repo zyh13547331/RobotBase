@@ -21,12 +21,24 @@ static volatile uint32_t s_ms = 0u;
 // 若 IWDG 本来没使能，写这些寄存器/喂狗键也不会启动看门狗。
 void BootWdg_Extend(void)
 {
-    IWDG->KR  = 0x5555u;   /* 解除 PR/RLR 写保护 */
-    IWDG->PR  = 0x0006u;   /* 256 分频 */
-    while ((IWDG->SR & 0x1u) != 0u) { }   /* 等 PVU 更新完成 */
-    IWDG->RLR = 0x0FFFu;   /* 4095 */
-    while ((IWDG->SR & 0x2u) != 0u) { }   /* 等 RVU 更新完成 */
-    IWDG->KR  = 0xAAAAu;   /* 重装计数 */
+    uint32_t guard;
+
+    // GD32 FWDGT 必须先写 0xCCCC 启动计数器，再写 0x5555 才允许改
+    // PSC/RLD（参考 GD32 fwdgt_config 的顺序）；硬件复位后看门狗可能
+    // 处于未启动状态，直接等 PUD/RUD 会一直卡住，Bootloader 完全没输出。
+    IWDG->KR = 0xCCCCu;    /* 启动看门狗（若未启动） */
+    IWDG->KR = 0x5555u;    /* 解除 PR/RLR 写保护 */
+    IWDG->PR = 0x0006u;    /* 256 分频 */
+    guard = 0x000FFFFFu;
+    while ((IWDG->SR & 0x1u) != 0u && guard > 0u) {
+        guard--;
+    }
+    IWDG->RLR = 0x0FFFu;   /* 4095 -> 约 26s */
+    guard = 0x000FFFFFu;
+    while ((IWDG->SR & 0x2u) != 0u && guard > 0u) {
+        guard--;
+    }
+    IWDG->KR = 0xAAAAu;    /* 重装计数 */
 }
 
 void BootWdg_Refresh(void)
