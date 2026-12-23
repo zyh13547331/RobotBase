@@ -228,7 +228,7 @@
 | 1 | **左右映射** | 手转左轮、右轮，看 `S` 的 `ENC L/R` 是否对应；轮子接线已用固件对调（`ENC_LEFT_*=TIM3` / `ENC_RIGHT_*=TIM2`），上电后仍需复核。另需用正 PWM 确认 PWM/方向侧与物理侧也对应 |
 | 2 | 编码器/电机方向 | 换电机后必做：`OPEN_LOOP_TEST=1` 开环验（README §2.3） |
 | 3 | 轮速实际上限 | 满 PWM 读 `S` 的 `measL/R` → 复核并定值 `CHASSIS_MAX_WHEEL_MMPS` |
-| 4 | 起转 PWM | 开环从 0 递增，记录能稳定起转的最小值 → **实测 200**，已写入 `MOTOR_MIN_PWM` |
+| 4 | 起转 PWM | 开环从 0 递增，记录能稳定起转的最小值 → 写入 `MOTOR_MIN_PWM`（现 250）；静止卡住时由 `MOTOR_BOOST_PWM_MAX` 逐档助推到起转（2026-12-23 换电机后实测右轮需 ~700） |
 | 5 | PID 整定 | 0→1rps 阶跃，看超调/稳态误差/振荡 |
 | 6 | 低通时间常数 | 对比 tau=15/30/50ms 的稳态波动与响应（9.14） |
 | 7 | 滑移系数 | 原地转 360° 对比 IMU yaw（里程计用） |
@@ -245,7 +245,8 @@
 | 芯片 | — | GD32F407VET6（LQFP100 / 512KB Flash）；原 STM32F407ZGT6（LQFP144）已弃用 |
 | GPS 引脚 | `gps.c` | PG9/PG14 → **PC6(TX)/PC7(RX)**（LQFP100 无 PORT G） |
 | 左右编码器映射 | `timer_config.h` | `ENC_LEFT_*=TIM3/PB4~PB5`，`ENC_RIGHT_*=TIM2/PA0~PA1`（已固件对调） |
-| 编码器计数方向 | `timer_config.h` | `ENC_LEFT_INVERT=1` / `ENC_RIGHT_INVERT=0`（随物理轮子，保持不变） |
+| 编码器计数方向 | `timer_config.h` | `ENC_LEFT_INVERT=1` / `ENC_RIGHT_INVERT=0`（2026-12-23 换电机 + 左右硬件对调后复测值） |
+| 方向引脚 | `timer_config.h` | 左 `LEFT_DIR1=PB12` / `LEFT_DIR2=PB13`，右 `RIGHT_DIR1=PB14` / `RIGHT_DIR2=PB15`（左右硬件对调后换回） |
 | IWDG 时钟 | `fault_log.c` | IRC32K 40kHz / 64，reload 625（标称 1s） |
 | HSE 起振超时 | `stm32f4xx.h` | `HSE_STARTUP_TIMEOUT = 0x0FFFF` |
 | 时钟/启动文件 | — | 沿用 ST 的 `system_stm32f4xx.c` / `startup_stm32f40_41xxx.s`（PLL 寄存器兼容，StdPeriph 库照用） |
