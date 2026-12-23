@@ -185,13 +185,13 @@ uint32_t Timer_GetMeasuredTickCount(void);
 // Chassis 限幅/斜坡后给出（Chassis_GetSetpointLeft/Right）。
 #define PID_LEFT_SPEED_RPS    1.5f                        // 目标轮速（转/秒）→ 4680 counts/s ≈ 473 mm/s
 #define PID_LEFT_KP           0.14f
-#define PID_LEFT_KI           0.23f    // 2026-12-23 实测 0.12 爬升太慢（4.9s 才到位），回 0.23
+#define PID_LEFT_KI           0.50f    // 2026-12-23 台阶实测：0.23 收敛太慢（0.18m/s 阶跃要 3.2s 才到 176），提到 0.50
 #define PID_LEFT_KD           0.0f
 #define PID_LEFT_SETPOINT     (PID_LEFT_SPEED_RPS * WHEEL_COUNTS_PER_REV)   // = SPEED_RPS×3120
 
 #define PID_RIGHT_SPEED_RPS   1.5f                        // 目标轮速（转/秒）→ 4680 counts/s ≈ 473 mm/s
 #define PID_RIGHT_KP          0.14f
-#define PID_RIGHT_KI          0.23f    // 2026-12-23 同上
+#define PID_RIGHT_KI          0.50f    // 2026-12-23 同上
 #define PID_RIGHT_KD          0.0f
 #define PID_RIGHT_SETPOINT    (PID_RIGHT_SPEED_RPS * WHEEL_COUNTS_PER_REV)  // = SPEED_RPS×3120
 
