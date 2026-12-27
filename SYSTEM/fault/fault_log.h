@@ -68,6 +68,8 @@ uint32_t FaultLog_GetLoopStallMaxMs(void);
 
 // ---- 看门狗 ----
 void    Watchdog_Init(void);
+// R8/FW-2：关键任务心跳登记。所有已登记心跳均在推进时才喂狗
+void    Watchdog_RegisterHeartbeat(volatile uint32_t *counter);
 void    Watchdog_Refresh(void);
 uint8_t Watchdog_IsEnabled(void);
 // 主循环每完成一次迭代调用：内部累计迭代耗时，超时则记录 FAULT_LOOP_STALL

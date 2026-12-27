@@ -199,6 +199,27 @@ uint8_t Watchdog_IsEnabled(void) {
     return s_wdg_enabled;
 }
 
+// ---------------- 关键任务心跳（R8/FW-2） ----------------
+// 任务循环末尾递增自己的心跳计数；Watchdog_LoopPass 检查全部都在推进
+// 才喂狗，任一任务卡死 -> 停喂 -> IWDG 复位。
+#define WATCHDOG_TASK_MAX          4u
+#define WATCHDOG_HB_STALL_PASSES   300u   /* 10ms/次 => 3s 不动判卡死 */
+
+static volatile uint32_t *s_hb_ptr[WATCHDOG_TASK_MAX];
+static uint32_t s_hb_last[WATCHDOG_TASK_MAX];
+static uint16_t s_hb_miss[WATCHDOG_TASK_MAX];
+static uint8_t  s_hb_count = 0u;
+
+void Watchdog_RegisterHeartbeat(volatile uint32_t *counter) {
+    if (counter == 0 || s_hb_count >= WATCHDOG_TASK_MAX) {
+        return;
+    }
+    s_hb_ptr[s_hb_count]  = counter;
+    s_hb_last[s_hb_count] = *counter;
+    s_hb_miss[s_hb_count] = 0u;
+    s_hb_count++;
+}
+
 void Watchdog_Refresh(void) {
     if (s_wdg_enabled) {
         IWDG_ReloadCounter();
@@ -228,6 +249,20 @@ void Watchdog_LoopPass(void) {
         }
         same_tick_cnt = 0;
         last_tick = now;
+    }
+
+    // R8/FW-2：任一已登记的关键任务心跳停摆 -> 停喂狗（IWDG 复位）
+    {
+        uint8_t i;
+        for (i = 0u; i < s_hb_count; i++) {
+            if (*s_hb_ptr[i] != s_hb_last[i]) {
+                s_hb_last[i] = *s_hb_ptr[i];
+                s_hb_miss[i] = 0u;
+            } else if (++s_hb_miss[i] > (uint16_t)WATCHDOG_HB_STALL_PASSES) {
+                FaultLog_NoteLoopStall(0u);
+                return;                   // 故意不喂狗
+            }
+        }
     }
 
 #if WATCHDOG_REBOOT_ON_LATCHED_FAULT

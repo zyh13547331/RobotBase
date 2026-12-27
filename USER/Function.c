@@ -17,6 +17,11 @@ static Comm_UpPayload_t comm_up;    // 上行帧装配缓存
 // 控制环就绪门控：TIM6 中断可能在初始化完成前触发，此标志用于阻止输出
 static volatile uint8_t s_control_ready = 0;
 
+// R8/FW-2：关键任务心跳（Watchdog_LoopPass 检查；任一停摆则停喂狗）
+static volatile uint32_t s_hb_comm   = 0u;
+static volatile uint32_t s_hb_sensor = 0u;
+static volatile uint32_t s_hb_health = 0u;
+
 // ============================================================
 //  上电阶段将功率级置于安全态
 //  从复位到 GPIO 配置完成之间的窗口内，PWM 与方向脚处于浮空输入状态，
@@ -161,6 +166,10 @@ void Init(void)
 
     // 9) 看门狗：放在最后启动，避免初始化耗时导致误复位
     Watchdog_Init();
+    // R8/FW-2：登记关键任务心跳
+    Watchdog_RegisterHeartbeat(&s_hb_comm);
+    Watchdog_RegisterHeartbeat(&s_hb_sensor);
+    Watchdog_RegisterHeartbeat(&s_hb_health);
 
     // 启动诊断
     printf("\r\n===== RobotBase boot =====\r\n");
@@ -570,6 +579,7 @@ void Robot_CommTask(void)
             OtaRtc_SetConfirmed();
         }
         Comm_Task();
+        s_hb_comm++;
         vTaskDelay(pdMS_TO_TICKS(10));
     }
 }
@@ -581,6 +591,7 @@ void Robot_SensorTask(void)
         ReadIMU();
         GPS_Process();
         Power_Update();
+        s_hb_sensor++;
         vTaskDelay(pdMS_TO_TICKS(1));
     }
 }
@@ -597,6 +608,7 @@ void Robot_HealthTask(void)
 {
     for (;;) {
         Watchdog_LoopPass();
+        s_hb_health++;
         vTaskDelay(pdMS_TO_TICKS(10));
     }
 }
