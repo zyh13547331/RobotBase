@@ -16,17 +16,14 @@
 // ============================================================
 
 #define MOTOR_MIN_PWM              250      // 静止起步的最小 PWM（实测，克服静摩擦）
-#define MOTOR_BOOST_PWM_MAX        1000     // 堵转助推上限（= PWM_TIM_ARR；实测右轮起转需 ~700）
-#define MOTOR_BOOST_STEP_PWM       150      // 每 50ms 加一档
-#define MOTOR_BOOST_STEP_TICKS     5u       // 50ms = 5 拍 ×10ms
-#define MOTOR_MOTION_CONFIRM_TICKS 5u       // 连续 50ms 判为在转才清助推（抗编码器毛刺）
-
+// PWM 硬上限：削电流峰值，防止 12V 轨被拉低到 MCU POR（2026-12-27 落地实测）
+#define MOTOR_PWM_MAX              1000   /* TODO 实验：取消 800 硬限，看左轮堵转是否因扭矩不足 */
 #define MOTOR_DIR_HYST             40       // 换向滞回/死区
 #define MOTOR_SPEED_EPS            20.0f    // 判定"静止"的速度阈值 (counts/s)
-// 堵转判据阈值：必须显著高于编码器噪声。1 个计数/10ms = 100 counts/s，
-// 用 MOTOR_SPEED_EPS(20) 判堵转会每拍被抖动静默清零（2026-12-23 实测右轮
-// 卡 2.6s 起不来，就是这条）。150 ≈ 15mm/s，只有真正没转才判堵转。
-#define MOTOR_STALL_EPS            150.0f
+#define MOTOR_STALL_TICKS          150     // 有目标且不转连续 1.5s -> 判堵转（不看 PWM 大小）
+#define MOTOR_KICK_TICKS           14      // 反向点动总拍数（含前后空档）
+#define MOTOR_KICK_PWM_TICKS       10      // 其中给反向 PWM 的拍数
+#define MOTOR_KICK_PWM             400     // 反向点动占空
 #define MOTOR_DIR_DEADTIME_TICKS   7        // 换向静默拍数（×10ms = 70ms）
 #define MOTOR_SAFE_STOP_HOLD_TICKS 20       // 安全停车后禁止驱动的拍数（=200ms）
 
@@ -52,6 +49,8 @@ typedef struct {
     uint8_t  stall_ticks;     // 有目标但轮子不转的连续拍数（堵转助推，诊断）
     uint8_t  motion_ticks;    // 连续判为"在转"的拍数（连续 N 拍才清助推，抗噪声）
     uint32_t stop_count;      // 进入安全停车的次数（诊断）
+    uint16_t stall_ticks;     // 堵转计数（满 PWM 且不动）
+    uint16_t kick_ticks;      // >0 = 正在反向点动重试
 } WheelCtrl_t;
 
 void    Wheel_Init(WheelCtrl_t *w, Motor_HandleTypeDef *motor, PID_HandleTypeDef *pid);

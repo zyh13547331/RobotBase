@@ -9,6 +9,7 @@ void PID_Init(PID_HandleTypeDef *pid) {
     pid->integral = 0.0f;
     pid->prev_error = 0.0f;
     pid->output = 0.0f;
+    pid->d_filt = 0.0f;
 }
 
 /**
@@ -32,7 +33,13 @@ float PID_Update(PID_HandleTypeDef *pid, float measured) {
     }
     float i_term = pid->Ki * pid->integral;      // 积分项
 
-    float d_term = pid->Kd * (error - pid->prev_error) / pid->dt; // 微分项
+    // FW-7：dt 除零保护 + 微分低通（Kd 当前为 0，但接口必须安全）
+    float d_term = 0.0f;
+    if (pid->dt > 1.0e-6f) {
+        const float d_raw = (error - pid->prev_error) / pid->dt;
+        pid->d_filt += 0.25f * (d_raw - pid->d_filt);
+        d_term = pid->Kd * pid->d_filt;
+    }
 
     pid->output = p_term + i_term + d_term;      // 计算总输出
     pid->prev_error = error;                     // 保存本次误差
@@ -51,4 +58,5 @@ void PID_Reset(PID_HandleTypeDef *pid) {
     pid->integral = 0.0f;
     pid->prev_error = 0.0f;
     pid->output = 0.0f;
+    pid->d_filt = 0.0f;
 }

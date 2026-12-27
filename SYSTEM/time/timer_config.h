@@ -45,7 +45,7 @@ extern volatile uint32_t time_ms;
 #define PWM_TIM             TIM1                    // 左右轮 PWM 定时器
 #define PWM_TIM_CLK_EN()    RCC_APB2PeriphClockCmd(RCC_APB2Periph_TIM1, ENABLE)
 #define PWM_TIM_ARR         1000                    // 自动重装载值，决定 PWM 频率
-#define PWM_TIM_PSC         7                       // 168MHz/8/1001 ≈ 21kHz
+#define PWM_TIM_PSC         7                       /* 2026-12-27: 168kHz->21kHz，降开关损耗提扭矩 */                       // 预分频器
 
 // 左轮 PWM 通道/引脚 (TIM1_CH1 -> PA8)
 #define PWM_LEFT_CHANNEL    TIM_Channel_1
@@ -92,14 +92,7 @@ extern volatile uint32_t time_ms;
 //               但 TIM3/TIM2 计数递减，两路输入极性均需反相。
 //   2026-11-19  对调 DIR 引脚（PB12<->13、PB14<->15）后复测：
 //               前进时两轮反馈均为负值，故两路各再翻转一次。
-//   2026-12-23  换新电机后实测：转动方向正确，但速度反馈符号相反（PID 变
-//               正反馈、输出饱和拉满），故左右编码器极性各再取反一次。
-//   2026-12-23  左右电机/编码器硬件对调后前后方向反了：对调两侧 DIR 引脚宏
-//               恢复前进方向，同时编码器已换到另一 TIM 通道，极性再各取反。
-//   2026-12-27  换回 MG513 1:60 原型号电机后实测：前进时两轮反馈均为负值
-//               （/cmd_vel=+0.12 → speed_left=-111, speed_right=-121，
-//               轮子实际朝前转），故左右编码器极性各再取反一次。
-//               当前取值满足"正 PWM + 正方向 = 前进 = 计数递增"。
+//   当前取值满足"正 PWM + 正方向 = 前进 = 计数递增"。
 #define ENC_LEFT_INVERT     0
 #define ENC_RIGHT_INVERT    1
 
@@ -147,14 +140,14 @@ uint32_t Timer_GetMeasuredTickCount(void);
 // 注意：对调 DIR 会改变该侧电机实际转向，编码器计数方向随之变化，
 //       修改后必须按 README §2.3 重新标定两侧 ENC_*_INVERT。
 #define LEFT_DIR1_PORT      GPIOB
-#define LEFT_DIR1_PIN       GPIO_Pin_12    // 2026-12-23 左右电机硬件对调后换回
+#define LEFT_DIR1_PIN       GPIO_Pin_12    // 原 GPIO_Pin_12
 #define LEFT_DIR2_PORT      GPIOB
-#define LEFT_DIR2_PIN       GPIO_Pin_13    // 2026-12-23 左右电机硬件对调后换回
+#define LEFT_DIR2_PIN       GPIO_Pin_13    // 原 GPIO_Pin_13
 
 #define RIGHT_DIR1_PORT     GPIOB
-#define RIGHT_DIR1_PIN      GPIO_Pin_14    // 2026-12-23 左右电机硬件对调后换回
+#define RIGHT_DIR1_PIN      GPIO_Pin_14    // 原 GPIO_Pin_14
 #define RIGHT_DIR2_PORT     GPIOB
-#define RIGHT_DIR2_PIN      GPIO_Pin_15    // 2026-12-23 左右电机硬件对调后换回
+#define RIGHT_DIR2_PIN      GPIO_Pin_15    // 原 GPIO_Pin_15
 
 // ===== 轮速标定 =====
 // 电机（2026-10 更换 / 2026-12-24 购回 MG513 1:60）：母线 12V，空载 183rpm，

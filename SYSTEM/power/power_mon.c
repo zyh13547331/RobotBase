@@ -11,7 +11,9 @@
 
 #define BATT_ADC_MAX        4095.0f
 
-static volatile uint16_t s_batt_mv = 0;          // 滤波后的电池电压(mV)
+static volatile uint16_t s_batt_mv = 0;
+static volatile uint8_t  s_batt_stale = 0;   /* FW-5：采样连续失败 -> 过期 */
+static uint32_t          s_batt_fail_cnt = 0;          // 滤波后的电池电压(mV)
 static volatile uint8_t  s_batt_pct = BATT_PCT_UNKNOWN;
 static volatile uint16_t s_batt_raw = 0;         // 最近一拍去极值后的平均 ADC 码（诊断用）
 static uint8_t  s_gps_on = 0;
@@ -147,7 +149,17 @@ void Power_Update(void)
     // ---- 1) 多点采样：记录和/最大/最小 ----
     for (i = 0; i < POWER_ADC_AVG_N; i++) {
         raw = Batt_AdcSample();
-        if (raw < 0) return;                       // 单次超时：本拍作废，保留旧值
+        if (raw < 0) {
+            // FW-5：单次超时本拍作废；连续失败则置"过期"标志，
+            // 避免上层把陈旧的旧电压当"正常电压"使用
+            if (s_batt_fail_cnt < 1000u) {
+                s_batt_fail_cnt++;
+            }
+            if (s_batt_fail_cnt >= 3u) {
+                s_batt_stale = 1u;
+            }
+            return;
+        }
         sum += (uint32_t)raw;
         if ((uint16_t)raw < raw_min) raw_min = (uint16_t)raw;
         if ((uint16_t)raw > raw_max) raw_max = (uint16_t)raw;
@@ -181,6 +193,13 @@ void Power_Update(void)
     // mv 已经过低通（时间常数约 0.8s），1% 对应 21mV，边界不会频繁来回跳，
     // 这里不再额外做迟滞，免得掩盖真实的电池跌落。
     s_batt_pct = Batt_MvToPercent(s_batt_mv);
+    s_batt_fail_cnt = 0u;          // FW-5：采样恢复 -> 清过期
+    s_batt_stale = 0u;
+}
+
+uint8_t Power_IsBattStale(void)
+{
+    return s_batt_stale;
 }
 
 uint16_t Power_GetBattMv(void)

@@ -17,6 +17,11 @@ static Comm_UpPayload_t comm_up;    // 上行帧装配缓存
 // 控制环就绪门控：TIM6 中断可能在初始化完成前触发，此标志用于阻止输出
 static volatile uint8_t s_control_ready = 0;
 
+// R8/FW-2：关键任务心跳（Watchdog_LoopPass 检查；任一停摆则停喂狗）
+static volatile uint32_t s_hb_comm   = 0u;
+static volatile uint32_t s_hb_sensor = 0u;
+static volatile uint32_t s_hb_health = 0u;
+
 // ============================================================
 //  上电阶段将功率级置于安全态
 //  从复位到 GPIO 配置完成之间的窗口内，PWM 与方向脚处于浮空输入状态，
@@ -109,24 +114,27 @@ void Init(void)
     Comm_Init();       // RDK X5（USART2, DMA 接收 + 中断发送）
 
     // 5) 填充电机句柄（参数来自 timer_config.h 的宏）
+    // 【2026-12-27】实测：命令 L 转的是物理右轮、命令 R 转的是物理左轮
+    // （12-23 左右电机/编码器硬件对调留下的）。这里把两侧硬件资源互换，
+    // 让逻辑 left 对应物理左轮，否则 cmd_vel 的转向会是反的。
     motor_left.pwm_tim = PWM_TIM;
-    motor_left.pwm_channel = PWM_LEFT_CHANNEL; // TIM1_CH1 (PA8)
+    motor_left.pwm_channel = PWM_RIGHT_CHANNEL; // (原 left) 物理左轮
     motor_left.pwm_period = PWM_TIM_ARR;
-    motor_left.dir1_port = LEFT_DIR1_PORT;
-    motor_left.dir1_pin = LEFT_DIR1_PIN;
-    motor_left.dir2_port = LEFT_DIR2_PORT;
-    motor_left.dir2_pin = LEFT_DIR2_PIN;
-    motor_left.encoder_tim = ENC_LEFT_TIM;
+    motor_left.dir1_port = RIGHT_DIR1_PORT;
+    motor_left.dir1_pin = RIGHT_DIR1_PIN;
+    motor_left.dir2_port = RIGHT_DIR2_PORT;
+    motor_left.dir2_pin = RIGHT_DIR2_PIN;
+    motor_left.encoder_tim = ENC_RIGHT_TIM;
     Motor_Init(&motor_left);
 
     motor_right.pwm_tim = PWM_RIGHT_TIM; // 右轮 PWM 与左轮同用 TIM1（已整合）
-    motor_right.pwm_channel = PWM_RIGHT_CHANNEL; // TIM1_CH2 (PE11)
+    motor_right.pwm_channel = PWM_LEFT_CHANNEL; // (原 right) 物理右轮
     motor_right.pwm_period = PWM_TIM_ARR;
-    motor_right.dir1_port = RIGHT_DIR1_PORT;
-    motor_right.dir1_pin = RIGHT_DIR1_PIN;
-    motor_right.dir2_port = RIGHT_DIR2_PORT;
-    motor_right.dir2_pin = RIGHT_DIR2_PIN;
-    motor_right.encoder_tim = ENC_RIGHT_TIM;
+    motor_right.dir1_port = LEFT_DIR1_PORT;
+    motor_right.dir1_pin = LEFT_DIR1_PIN;
+    motor_right.dir2_port = LEFT_DIR2_PORT;
+    motor_right.dir2_pin = LEFT_DIR2_PIN;
+    motor_right.encoder_tim = ENC_LEFT_TIM;
     Motor_Init(&motor_right);
 
     // 6) PID 参数（dt 与控制周期严格一致）
@@ -135,7 +143,7 @@ void Init(void)
     pid_left.Ki = PID_LEFT_KI;
     pid_left.Kd = PID_LEFT_KD;
     pid_left.setpoint = 0.0f;              // 目标由安全监督器给定
-    pid_left.output_max = PWM_TIM_ARR;
+    pid_left.output_max = MOTOR_PWM_MAX;   // 与 PWM 硬上限一致，让 PID 自己的抗饱和生效
     pid_left.output_min = -PWM_TIM_ARR;
     pid_left.dt = PID_DT;
 
@@ -144,7 +152,7 @@ void Init(void)
     pid_right.Ki = PID_RIGHT_KI;
     pid_right.Kd = PID_RIGHT_KD;
     pid_right.setpoint = 0.0f;
-    pid_right.output_max = PWM_TIM_ARR;
+    pid_right.output_max = MOTOR_PWM_MAX;   // 与 PWM 硬上限一致，让 PID 自己的抗饱和生效
     pid_right.output_min = -PWM_TIM_ARR;
     pid_right.dt = PID_DT;
 
@@ -158,6 +166,10 @@ void Init(void)
 
     // 9) 看门狗：放在最后启动，避免初始化耗时导致误复位
     Watchdog_Init();
+    // R8/FW-2：登记关键任务心跳
+    Watchdog_RegisterHeartbeat(&s_hb_comm);
+    Watchdog_RegisterHeartbeat(&s_hb_sensor);
+    Watchdog_RegisterHeartbeat(&s_hb_health);
 
     // 启动诊断
     printf("\r\n===== RobotBase boot =====\r\n");
@@ -189,6 +201,13 @@ void Init(void)
                FaultLog_CodeToString((FaultCode_t)Chassis_GetFaultCode()));
         printf("[WARN] send downlink CLEAR_FAULT or press 'R' on console\r\n");
     }
+    /* R7/FW-1：传感器联锁启动时显式打印（宏全关时显式告警）*/
+    printf("INTERLOCK: US_LIMIT=%d US_REQUIRE=%d US_BLIND_REQ=%d IMU_REQUIRE=%d%s\r\n",
+           CHASSIS_US_LIMIT_ENABLE, CHASSIS_US_REQUIRE,
+           CHASSIS_US_BLIND_REQUIRE, CHASSIS_IMU_REQUIRE,
+           (CHASSIS_US_LIMIT_ENABLE == 0 && CHASSIS_US_REQUIRE == 0 &&
+            CHASSIS_US_BLIND_REQUIRE == 0 && CHASSIS_IMU_REQUIRE == 0)
+               ? "  [WARN] SENSOR INTERLOCKS ALL DISABLED (bench config)" : "");
     printf("System Init Done.\r\n");
 
     // 10) 万事俱备：清 UIF -> 开中断/NVIC -> 启动计数
@@ -299,9 +318,18 @@ static void Comm_Task(void)
     comm_up.flags       = Chassis_GetFlags();
     comm_up.speed_left  = (int32_t)WHEEL_COUNTS_TO_MMPS(Wheel_GetSpeed(&wheel_left));
     comm_up.speed_right = (int32_t)WHEEL_COUNTS_TO_MMPS(Wheel_GetSpeed(&wheel_right));
-    comm_up.yaw         = (int16_t)(imu.yaw   * 100.0f);   // 度 -> 0.01°
-    comm_up.pitch       = (int16_t)(imu.pitch * 100.0f);
-    comm_up.roll        = (int16_t)(imu.roll  * 100.0f);
+    // FW-3：IMU 由 SensorTask 更新，这里跨任务读取要临界区快照（防 float 撕裂）
+    {
+        float yaw_s, pitch_s, roll_s;
+        taskENTER_CRITICAL();
+        yaw_s   = imu.yaw;
+        pitch_s = imu.pitch;
+        roll_s  = imu.roll;
+        taskEXIT_CRITICAL();
+        comm_up.yaw   = (int16_t)(yaw_s   * 100.0f);   // 度 -> 0.01°
+        comm_up.pitch = (int16_t)(pitch_s * 100.0f);
+        comm_up.roll  = (int16_t)(roll_s  * 100.0f);
+    }
     comm_up.us_left     = Ultrasonic_GetDistance(US_LEFT);
     comm_up.us_center   = Ultrasonic_GetDistance(US_CENTER);
     comm_up.us_right    = Ultrasonic_GetDistance(US_RIGHT);
@@ -313,25 +341,36 @@ static void Comm_Task(void)
     comm_up.rx_err_cnt  = (uint16_t)(st.rx_crc_err + st.rx_len_err + st.rx_type_err +
                                      st.rx_tail_err + st.rx_timeout + st.rx_overrun);
     comm_up.tx_drop_cnt = (uint16_t)st.tx_frame_drop;
-    comm_up.batt_mv     = Power_GetBattMv();          // 0 = 采样未就绪
-    comm_up.batt_pct    = Power_GetBattPercent();     // 0xFF = 未知
+    comm_up.batt_mv     = Power_IsBattStale() ? 0u : Power_GetBattMv();  // FW-5：过期上报 0
+    comm_up.batt_pct    = Power_IsBattStale() ? 0xFFu : Power_GetBattPercent();  // FW-5：过期=0xFF
 
-    gps = GPS_GetData();
-    if (gps != 0 && gps->data_valid)
+    // FW-4：GPS 由 SensorTask 更新，fix 与经纬度须同一时刻快照
     {
-        comm_up.gps_fix   = gps->fix;
-        comm_up.gps_sat   = gps->sat_num;
-        comm_up.longitude = gps->longitude;
-        comm_up.latitude  = gps->latitude;
-        comm_up.altitude  = gps->altitude;
-    }
-    else
-    {
-        comm_up.gps_fix   = 0;
-        comm_up.gps_sat   = 0;
-        comm_up.longitude = 0.0f;
-        comm_up.latitude  = 0.0f;
-        comm_up.altitude  = 0.0f;
+        GPS_Data_t snap;
+        uint8_t    ok = 0u;
+        taskENTER_CRITICAL();
+        gps = GPS_GetData();
+        if (gps != 0 && gps->data_valid) {
+            snap = *gps;
+            ok = 1u;
+        }
+        taskEXIT_CRITICAL();
+        if (ok)
+        {
+            comm_up.gps_fix   = snap.fix;
+            comm_up.gps_sat   = snap.sat_num;
+            comm_up.longitude = snap.longitude;
+            comm_up.latitude  = snap.latitude;
+            comm_up.altitude  = snap.altitude;
+        }
+        else
+        {
+            comm_up.gps_fix   = 0;
+            comm_up.gps_sat   = 0;
+            comm_up.longitude = 0.0f;
+            comm_up.latitude  = 0.0f;
+            comm_up.altitude  = 0.0f;
+        }
     }
 
     Comm_SendUp(&comm_up);      // 非阻塞：整帧原子入环形缓冲，TX 中断发出
@@ -546,6 +585,7 @@ void Robot_CommTask(void)
             OtaRtc_SetConfirmed();
         }
         Comm_Task();
+        s_hb_comm++;
         vTaskDelay(pdMS_TO_TICKS(10));
     }
 }
@@ -557,6 +597,7 @@ void Robot_SensorTask(void)
         ReadIMU();
         GPS_Process();
         Power_Update();
+        s_hb_sensor++;
         vTaskDelay(pdMS_TO_TICKS(1));
     }
 }
@@ -573,6 +614,7 @@ void Robot_HealthTask(void)
 {
     for (;;) {
         Watchdog_LoopPass();
+        s_hb_health++;
         vTaskDelay(pdMS_TO_TICKS(10));
     }
 }

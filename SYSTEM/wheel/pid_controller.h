@@ -18,6 +18,7 @@ typedef struct {
     float output_min; // 输出下限
 
     float dt;       // 控制周期 (秒)
+    float d_filt;   // FW-7：微分低通状态
 } PID_HandleTypeDef;
 
 // 函数声明

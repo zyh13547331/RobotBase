@@ -22,6 +22,8 @@ static volatile uint16_t s_tx_tail = 0;   // 消费者(TX中断)读指针
 // -------- 接收：DMA 缓冲 + 软件环 --------
 static uint8_t  s_dma_buf[COMM_DMA_BUF_SIZE];
 static volatile uint16_t s_dma_last_pos = 0;   // 上次已搬走的 DMA 写入位置
+static volatile uint16_t s_dma_wrap = 0;         // FW-6：DMA 整圈计数（TC 中断\+\+）
+static volatile uint16_t s_dma_last_wrap = 0;    // 上次搬运时的 wrap
 
 static uint8_t  s_rx_ring[COMM_RX_RING_SIZE];
 static volatile uint16_t s_rx_head = 0;   // 生产者(IDLE 中断)
@@ -63,9 +65,15 @@ static void comm_dma_drain_locked(void) {
     pos  = (uint16_t)(COMM_DMA_BUF_SIZE - ndtr);
     if (pos >= (uint16_t)COMM_DMA_BUF_SIZE) pos = 0;   // 防御：异常读数
 
-    if (pos == s_dma_last_pos) return;
+    // FW-6：用「整圈计数」区分「无新数据」与「恰好一整圈」
+    // （主循环停顿 > ≈ 44ms @115200 时 NDTR 会回到同值）
+    if (pos == s_dma_last_pos && s_dma_wrap == s_dma_last_wrap) return;
 
-    count = (uint16_t)((pos + COMM_DMA_BUF_SIZE - s_dma_last_pos) % COMM_DMA_BUF_SIZE);
+    if (pos == s_dma_last_pos) {
+        count = (uint16_t)COMM_DMA_BUF_SIZE;   // 恰好整圈：整圈都要搬
+    } else {
+        count = (uint16_t)((pos + COMM_DMA_BUF_SIZE - s_dma_last_pos) % COMM_DMA_BUF_SIZE);
+    }
 
     for (i = 0; i < count; i++) {
         uint16_t p    = (uint16_t)((s_dma_last_pos + i) % COMM_DMA_BUF_SIZE);
@@ -79,7 +87,8 @@ static void comm_dma_drain_locked(void) {
         s_rx_ring[s_rx_head] = b;
         s_rx_head = next;
     }
-    s_dma_last_pos = pos;
+    s_dma_last_pos  = pos;
+    s_dma_last_wrap = s_dma_wrap;
 }
 
 // 互斥包装：常规仅几字节（微秒级），最坏 511 字节也在几十微秒量级，
@@ -104,6 +113,8 @@ void Comm_Init(void) {
     s_rx_head = 0;
     s_rx_tail = 0;
     s_dma_last_pos   = 0;
+    s_dma_wrap       = 0;
+    s_dma_last_wrap  = 0;
     s_down_ready     = 0;
     s_down_sticky    = 0;
     s_last_down_tick = 0;
@@ -161,6 +172,7 @@ void Comm_Init(void) {
     DMA_InitStruct.DMA_PeripheralBurst    = DMA_PeripheralBurst_Single;
     DMA_Init(COMM_RX_DMA_STREAM, &DMA_InitStruct);
     DMA_Cmd(COMM_RX_DMA_STREAM, ENABLE);
+    DMA_ITConfig(COMM_RX_DMA_STREAM, DMA_IT_TC, ENABLE);   // FW-6：整圈计数中断
 
     // 只开 IDLE 中断（有突发就搬运）；TXE 中断在真正有数据时才开
     USART_ITConfig(USART2, USART_IT_IDLE, ENABLE);
@@ -169,6 +181,13 @@ void Comm_Init(void) {
     NVIC_InitStruct.NVIC_IRQChannel                   = USART2_IRQn;
     NVIC_InitStruct.NVIC_IRQChannelPreemptionPriority = 2;
     NVIC_InitStruct.NVIC_IRQChannelSubPriority        = 2;
+    NVIC_InitStruct.NVIC_IRQChannelCmd                = ENABLE;
+    NVIC_Init(&NVIC_InitStruct);
+
+    // FW-6：DMA 传输完成中断（整圈）——优先级低于串口中断
+    NVIC_InitStruct.NVIC_IRQChannel                   = DMA1_Stream5_IRQn;
+    NVIC_InitStruct.NVIC_IRQChannelPreemptionPriority = 3;
+    NVIC_InitStruct.NVIC_IRQChannelSubPriority        = 3;
     NVIC_InitStruct.NVIC_IRQChannelCmd                = ENABLE;
     NVIC_Init(&NVIC_InitStruct);
 
@@ -330,6 +349,15 @@ void Comm_GetStats(Comm_Stats_t *st) {
     st->rx_overrun    = s_stat_rx_overrun + s_rx.stat_overrun;
     st->rx_uart_err   = s_stat_rx_uart_err;
     st->rx_ring_peak  = s_rx_ring_peak;
+}
+
+// FW-6：DMA 轮询模式走完一整圈——计数供 comm_dma_drain_locked 使用
+void DMA1_Stream5_IRQHandler(void)
+{
+    if (DMA_GetITStatus(COMM_RX_DMA_STREAM, DMA_IT_TCIF5) != RESET) {
+        DMA_ClearITPendingBit(COMM_RX_DMA_STREAM, DMA_IT_TCIF5);
+        s_dma_wrap++;
+    }
 }
 
 // ========== USART2 中断体：TXE 发送 + IDLE 接收搬运 ==========
