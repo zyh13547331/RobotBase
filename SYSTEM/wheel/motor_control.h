@@ -46,8 +46,6 @@ typedef struct {
     float    speed;           // 最近一次实测速度 (counts/s，未滤波)
     float    speed_filt;      // 送入 PID 的滤波后速度 (counts/s)
     int32_t  enc_last;        // 上次累计编码器值
-    uint8_t  stall_ticks;     // 有目标但轮子不转的连续拍数（堵转助推，诊断）
-    uint8_t  motion_ticks;    // 连续判为"在转"的拍数（连续 N 拍才清助推，抗噪声）
     uint32_t stop_count;      // 进入安全停车的次数（诊断）
     uint16_t stall_ticks;     // 堵转计数（满 PWM 且不动）
     uint16_t kick_ticks;      // >0 = 正在反向点动重试

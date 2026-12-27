@@ -11,8 +11,6 @@ void Wheel_Init(WheelCtrl_t *w, Motor_HandleTypeDef *motor, PID_HandleTypeDef *p
     w->speed        = 0.0f;
     w->speed_filt   = 0.0f;
     w->enc_last     = motor->encoder_count;
-    w->stall_ticks  = 0;
-    w->motion_ticks = 0;
     w->stop_count   = 0;
     w->stall_ticks  = 0;
     w->kick_ticks   = 0;
@@ -29,8 +27,6 @@ void Wheel_SafeStop(WheelCtrl_t *w) {
     w->dir_state    = 0;
     w->dir_lock     = MOTOR_SAFE_STOP_HOLD_TICKS;
     w->safe_stopped = 1;
-    w->stall_ticks  = 0;
-    w->motion_ticks = 0;
     w->stop_count++;
     w->stall_ticks  = 0;
     w->kick_ticks   = 0;
@@ -170,47 +166,16 @@ void Wheel_Update(WheelCtrl_t *w, float setpoint) {
         mag = (int32_t)w->motor->pwm_period;
     }
 
-    // ---- 7. 静止起步 / 堵转助推 ----
-    // 仅当有速度需求且电机确实未转动时介入；setpoint=0 时绝不给 PWM
-    // （否则停稳后仍被抬到 MOTOR_MIN_PWM 造成"目标为 0 仍在爬行"）。
-    // 新电机静摩擦比旧电机大：只给 MOTOR_MIN_PWM 顶不动时会「卡住 1.6s 才
-    // 慢慢爬起来」（2026-12-23 实测右轮）。故按 100ms 一档逐级抬高，
-    // 转起来立刻归零，不参与稳态输出。
+    // 静止起步补偿：仅当有速度需求且电机确实未转动时，用最小 PWM 强制启动；
+    // 转起来后即跟随 PID 输出。若不加 sp_abs 条件，setpoint=0 且已停稳时
+    // 会被抬到 MOTOR_MIN_PWM，造成"目标为 0 仍在爬行"。
     {
-        const float spd_abs = (w->speed < 0.0f) ? -w->speed : w->speed;
-        const float sp_abs = (setpoint < 0.0f) ? -setpoint : setpoint;
-        // 用 MOTOR_STALL_EPS（不是 MOTOR_SPEED_EPS）：后者只有 2mm/s，会被
-        // 编码器 1 个计数的抖动（100counts/s）判成"已转"，助推永远不触发。
-        // 另需连续 MOTOR_MOTION_CONFIRM_TICKS 拍都判为"在转"才清助推：
-        // 电机堵转时 PWM 开关会在编码器上打 ±10mm/s 毛刺，单拍就被骗清零
-        // （2026-12-23 实测：右轮因此卡 1.1s 才起转）。
-        if (sp_abs >= MOTOR_SPEED_EPS) {
-            if (spd_abs >= MOTOR_STALL_EPS) {
-                if (w->motion_ticks < 255u) {
-                    w->motion_ticks++;
-                }
-                if (w->motion_ticks >= MOTOR_MOTION_CONFIRM_TICKS) {
-                    w->stall_ticks = 0;
-                }
-            } else {
-                w->motion_ticks = 0;
-                if (w->stall_ticks < 255u) {
-                    w->stall_ticks++;
-                }
-            }
-            if (w->stall_ticks > 0u) {
-                int32_t boost = (int32_t)MOTOR_MIN_PWM
-                  + (int32_t)(w->stall_ticks / MOTOR_BOOST_STEP_TICKS) * MOTOR_BOOST_STEP_PWM;
-                if (boost > MOTOR_BOOST_PWM_MAX) {
-                    boost = MOTOR_BOOST_PWM_MAX;
-                }
-                if (mag < boost) {
-                    mag = boost;
-                }
-            }
-        } else {
-            w->stall_ticks = 0;
-            w->motion_ticks = 0;
+        float spd_abs = (w->speed  < 0.0f) ? -w->speed  : w->speed;
+        float sp_abs  = (setpoint  < 0.0f) ? -setpoint  : setpoint;
+        if (sp_abs  >= MOTOR_SPEED_EPS &&
+            spd_abs <  MOTOR_SPEED_EPS &&
+            mag     <  (int32_t)MOTOR_MIN_PWM) {
+            mag = MOTOR_MIN_PWM;
         }
     }
     // PWM 硬上限：无论 PID 想要多少都不超过 MOTOR_PWM_MAX（削电流峰值）

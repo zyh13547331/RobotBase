@@ -38,10 +38,9 @@ extern volatile uint32_t time_ms;
 // ===== PWM 定时器（左右轮共用 TIM1，同频同源）=====
 // 左轮 PWM: TIM1_CH1 -> PA8
 // 右轮 PWM: TIM1_CH2 -> PE11
-// PWM 频率 = 168MHz / (PSC+1) / (ARR+1)
-//   2026-12-23：原 PSC=0 → 167.8kHz，远超常规驱动器上限（20~25kHz）；
-//   改为 PSC=7 → 168M/8/1001 ≈ 20.98kHz，落在驱动器常规范围内。
-//   ARR 仍为 1000（占空比 = compare/ARR），PID 输出量程不必重标。
+// PWM 频率 = 168MHz / (PSC+1) / (ARR+1) = 167.8kHz
+// TODO(硬件待确认)：该频率是否在驱动器允许范围内，需查驱动器手册并测温升；
+//   若需降低，改 ARR（如 4199 -> 40kHz）后必须重新标定 PID 输出量程。
 #define PWM_TIM             TIM1                    // 左右轮 PWM 定时器
 #define PWM_TIM_CLK_EN()    RCC_APB2PeriphClockCmd(RCC_APB2Periph_TIM1, ENABLE)
 #define PWM_TIM_ARR         1000                    // 自动重装载值，决定 PWM 频率
@@ -150,13 +149,11 @@ uint32_t Timer_GetMeasuredTickCount(void);
 #define RIGHT_DIR2_PIN      GPIO_Pin_15    // 原 GPIO_Pin_15
 
 // ===== 轮速标定 =====
-// 电机（2026-10 更换 / 2026-12-24 购回 MG513 1:60）：母线 12V，空载 183rpm，
-//   减速比 1:60；输出轴每转约 3128 counts（控制台 S 命令读取 ENC 差值）。
+// 电机（2026-10 更换）：母线 12V，空载输出 183rpm，电机轴 11000rpm，减速比 1:60。
+// 实测：输出轴每转约 3128 counts（控制台 S 命令读取 ENC 差值）。
 //   3120 = 13 线/电机轴转 x 60 x TI12 四倍频。
 //   校验：183rpm = 3.05rps，对应空载上限 3.05 x 3120 = 9516 counts/s。
 //   分辨率：2rps 时每 10ms 约 62 counts，±1 count 约相当于 ±0.016rps。
-// 2026-12-23 曾换过一台外形相同的电机，实测减速比仅 ~1:16（843 counts/圈），
-//   扭矩只有 1:60 的 27%，落地带载满 PWM 也推不动，已换回 1:60。
 #define WHEEL_COUNTS_PER_REV  3120
 // 履带几何（car_v3）：驱动齿盘分度圆半径 R=50.23mm，即直径 100.46mm；
 //   左右履带中心距 324mm（齿盘/履带中心 Y=±162mm），
