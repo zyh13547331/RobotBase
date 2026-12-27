@@ -20,7 +20,7 @@
 #define MOTOR_PWM_MAX              1000   /* TODO 实验：取消 800 硬限，看左轮堵转是否因扭矩不足 */
 #define MOTOR_DIR_HYST             40       // 换向滞回/死区
 #define MOTOR_SPEED_EPS            20.0f    // 判定"静止"的速度阈值 (counts/s)
-#define MOTOR_STALL_TICKS          30      // 满 PWM 且不转连续 300ms -> 判堵转
+#define MOTOR_STALL_TICKS          150     // 有目标且不转连续 1.5s -> 判堵转（不看 PWM 大小）
 #define MOTOR_KICK_TICKS           14      // 反向点动总拍数（含前后空档）
 #define MOTOR_KICK_PWM_TICKS       10      // 其中给反向 PWM 的拍数
 #define MOTOR_KICK_PWM             400     // 反向点动占空

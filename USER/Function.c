@@ -192,6 +192,13 @@ void Init(void)
                FaultLog_CodeToString((FaultCode_t)Chassis_GetFaultCode()));
         printf("[WARN] send downlink CLEAR_FAULT or press 'R' on console\r\n");
     }
+    /* R7/FW-1：传感器联锁启动时显式打印（宏全关时显式告警）*/
+    printf("INTERLOCK: US_LIMIT=%d US_REQUIRE=%d US_BLIND_REQ=%d IMU_REQUIRE=%d%s\r\n",
+           CHASSIS_US_LIMIT_ENABLE, CHASSIS_US_REQUIRE,
+           CHASSIS_US_BLIND_REQUIRE, CHASSIS_IMU_REQUIRE,
+           (CHASSIS_US_LIMIT_ENABLE == 0 && CHASSIS_US_REQUIRE == 0 &&
+            CHASSIS_US_BLIND_REQUIRE == 0 && CHASSIS_IMU_REQUIRE == 0)
+               ? "  [WARN] SENSOR INTERLOCKS ALL DISABLED (bench config)" : "");
     printf("System Init Done.\r\n");
 
     // 10) 万事俱备：清 UIF -> 开中断/NVIC -> 启动计数

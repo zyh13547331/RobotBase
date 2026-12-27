@@ -191,8 +191,7 @@ void Wheel_Update(WheelCtrl_t *w, float setpoint) {
         const float spd_abs = (w->speed  < 0.0f) ? -w->speed  : w->speed;
         const float sp_abs  = (setpoint  < 0.0f) ? -setpoint  : setpoint;
         if (sp_abs >= MOTOR_SPEED_EPS &&
-            spd_abs <  MOTOR_SPEED_EPS &&
-            mag >= (int32_t)(MOTOR_PWM_MAX - 50)) {
+            spd_abs <  MOTOR_SPEED_EPS) {
             if (++w->stall_ticks >= (uint16_t)MOTOR_STALL_TICKS) {
                 w->stall_ticks = 0;
                 PID_Reset(w->pid);
