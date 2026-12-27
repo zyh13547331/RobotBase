@@ -109,24 +109,27 @@ void Init(void)
     Comm_Init();       // RDK X5（USART2, DMA 接收 + 中断发送）
 
     // 5) 填充电机句柄（参数来自 timer_config.h 的宏）
+    // 【2026-12-27】实测：命令 L 转的是物理右轮、命令 R 转的是物理左轮
+    // （12-23 左右电机/编码器硬件对调留下的）。这里把两侧硬件资源互换，
+    // 让逻辑 left 对应物理左轮，否则 cmd_vel 的转向会是反的。
     motor_left.pwm_tim = PWM_TIM;
-    motor_left.pwm_channel = PWM_LEFT_CHANNEL; // TIM1_CH1 (PA8)
+    motor_left.pwm_channel = PWM_RIGHT_CHANNEL; // (原 left) 物理左轮
     motor_left.pwm_period = PWM_TIM_ARR;
-    motor_left.dir1_port = LEFT_DIR1_PORT;
-    motor_left.dir1_pin = LEFT_DIR1_PIN;
-    motor_left.dir2_port = LEFT_DIR2_PORT;
-    motor_left.dir2_pin = LEFT_DIR2_PIN;
-    motor_left.encoder_tim = ENC_LEFT_TIM;
+    motor_left.dir1_port = RIGHT_DIR1_PORT;
+    motor_left.dir1_pin = RIGHT_DIR1_PIN;
+    motor_left.dir2_port = RIGHT_DIR2_PORT;
+    motor_left.dir2_pin = RIGHT_DIR2_PIN;
+    motor_left.encoder_tim = ENC_RIGHT_TIM;
     Motor_Init(&motor_left);
 
     motor_right.pwm_tim = PWM_RIGHT_TIM; // 右轮 PWM 与左轮同用 TIM1（已整合）
-    motor_right.pwm_channel = PWM_RIGHT_CHANNEL; // TIM1_CH2 (PE11)
+    motor_right.pwm_channel = PWM_LEFT_CHANNEL; // (原 right) 物理右轮
     motor_right.pwm_period = PWM_TIM_ARR;
-    motor_right.dir1_port = RIGHT_DIR1_PORT;
-    motor_right.dir1_pin = RIGHT_DIR1_PIN;
-    motor_right.dir2_port = RIGHT_DIR2_PORT;
-    motor_right.dir2_pin = RIGHT_DIR2_PIN;
-    motor_right.encoder_tim = ENC_RIGHT_TIM;
+    motor_right.dir1_port = LEFT_DIR1_PORT;
+    motor_right.dir1_pin = LEFT_DIR1_PIN;
+    motor_right.dir2_port = LEFT_DIR2_PORT;
+    motor_right.dir2_pin = LEFT_DIR2_PIN;
+    motor_right.encoder_tim = ENC_LEFT_TIM;
     Motor_Init(&motor_right);
 
     // 6) PID 参数（dt 与控制周期严格一致）
@@ -135,7 +138,7 @@ void Init(void)
     pid_left.Ki = PID_LEFT_KI;
     pid_left.Kd = PID_LEFT_KD;
     pid_left.setpoint = 0.0f;              // 目标由安全监督器给定
-    pid_left.output_max = PWM_TIM_ARR;
+    pid_left.output_max = MOTOR_PWM_MAX;   // 与 PWM 硬上限一致，让 PID 自己的抗饱和生效
     pid_left.output_min = -PWM_TIM_ARR;
     pid_left.dt = PID_DT;
 
@@ -144,7 +147,7 @@ void Init(void)
     pid_right.Ki = PID_RIGHT_KI;
     pid_right.Kd = PID_RIGHT_KD;
     pid_right.setpoint = 0.0f;
-    pid_right.output_max = PWM_TIM_ARR;
+    pid_right.output_max = MOTOR_PWM_MAX;   // 与 PWM 硬上限一致，让 PID 自己的抗饱和生效
     pid_right.output_min = -PWM_TIM_ARR;
     pid_right.dt = PID_DT;
 
@@ -201,6 +204,20 @@ void Init(void)
  *         只有底盘处于 RUN 状态才会走 PID；其余任何状态都绕过 PID
  *         直接执行经验证的安全停车，绝不用“把目标写成 0”来代替停车。
  */
+/* TODO 2026-12-27 临时诊断：读回当前 PWM 占空比（CCR），借上行帧
+   的 rx_err_cnt / tx_drop_cnt 字段上报，验证落地抖动时 PWM 是否瞬时归 0 */
+static uint16_t Dbg_GetPwm(Motor_HandleTypeDef *m)
+{
+    if (m == 0 || m->pwm_tim == 0) return 0;
+    switch (m->pwm_channel) {
+        case TIM_Channel_1: return (uint16_t)m->pwm_tim->CCR1;
+        case TIM_Channel_2: return (uint16_t)m->pwm_tim->CCR2;
+        case TIM_Channel_3: return (uint16_t)m->pwm_tim->CCR3;
+        case TIM_Channel_4: return (uint16_t)m->pwm_tim->CCR4;
+        default: return 0;
+    }
+}
+
 void Motor_Control_Update(void)
 {
 #if OPEN_LOOP_TEST
@@ -310,9 +327,9 @@ static void Comm_Task(void)
     comm_up.reset_reason= (uint8_t)FaultLog_GetResetReason();
     comm_up.imu_age     = ((now - BNO085_GetLastTick()) > 254u)
                         ? 0xFFu : (uint8_t)(now - BNO085_GetLastTick());
-    comm_up.rx_err_cnt  = (uint16_t)(st.rx_crc_err + st.rx_len_err + st.rx_type_err +
-                                     st.rx_tail_err + st.rx_timeout + st.rx_overrun);
-    comm_up.tx_drop_cnt = (uint16_t)st.tx_frame_drop;
+    comm_up.rx_err_cnt  = Dbg_GetPwm(&motor_left);   /* TODO 临时诊断：左 PWM */
+    comm_up.tx_drop_cnt = Dbg_GetPwm(&motor_right);  /* TODO 临时诊断：右 PWM */
+    (void)st;
     comm_up.batt_mv     = Power_GetBattMv();          // 0 = 采样未就绪
     comm_up.batt_pct    = Power_GetBattPercent();     // 0xFF = 未知
 

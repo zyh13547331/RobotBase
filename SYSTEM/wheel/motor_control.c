@@ -12,6 +12,8 @@ void Wheel_Init(WheelCtrl_t *w, Motor_HandleTypeDef *motor, PID_HandleTypeDef *p
     w->speed_filt   = 0.0f;
     w->enc_last     = motor->encoder_count;
     w->stop_count   = 0;
+    w->stall_ticks  = 0;
+    w->kick_ticks   = 0;
 
     Motor_SafeStop(motor);
     PID_Reset(pid);
@@ -26,6 +28,8 @@ void Wheel_SafeStop(WheelCtrl_t *w) {
     w->dir_lock     = MOTOR_SAFE_STOP_HOLD_TICKS;
     w->safe_stopped = 1;
     w->stop_count++;
+    w->stall_ticks  = 0;
+    w->kick_ticks   = 0;
     Motor_SafeStop(w->motor);
 }
 
@@ -92,18 +96,41 @@ void Wheel_Update(WheelCtrl_t *w, float setpoint) {
         return;
     }
 
+    // ---- 3b. 堵转自恢复：反向点动重试（电刷接触不良/死点）----
+    if (w->kick_ticks > 0u) {
+        w->kick_ticks--;
+        if (w->kick_ticks >= MOTOR_KICK_PWM_TICKS) {
+            Motor_StopPWM(w->motor);                        // 先断电
+        } else if (w->kick_ticks > 0u) {
+            Motor_SetDirection(w->motor, (int8_t)(-w->dir_state));
+            Motor_SetPWM(w->motor, MOTOR_KICK_PWM);         // 短促反向脉冲
+        } else {
+            Motor_StopPWM(w->motor);
+            w->dir_lock = MOTOR_DIR_DEADTIME_TICKS;         // 回正向前静默
+        }
+        return;
+    }
+
     // ---- 4. PID（位置式，dt 与控制周期一致）----
     // 反馈用滤波值，原始值保留在 w->speed（供上报/反向保护）
     w->pid->setpoint = setpoint;
     out = PID_Update(w->pid, w->speed_filt);
 
-    // ---- 5. 滞回换向：仅在输出超过阈值时才改变方向意图 ----
-    if (out > (float)MOTOR_DIR_HYST) {
+    // ---- 5. 方向意图：只由 setpoint 符号决定 ----
+    // 旧实现按 PID 输出符号换向：超调时 out 变负就翻向（停 70ms + 清 PID），
+    // → 「超调→反向→再超调」极限环，落地表现为剧烈抖动、速度读数为负。
+    // 换向只应在目标真的反向时发生；过冲只把功率降到 0（滑行）吸收。
+    if (setpoint > MOTOR_SPEED_EPS) {
         want = 1;
-    } else if (out < -(float)MOTOR_DIR_HYST) {
+    } else if (setpoint < -MOTOR_SPEED_EPS) {
         want = -1;
     } else {
-        want = w->dir_state;
+        // 目标为 0：立刻断功率 + 清 PID。否则积分残值会让车"停稳还在爬"。
+        // dir_state 保持不变：同向再次起步无需换向静默，抖振的 0 帧也不会被强制换向。
+        PID_Reset(w->pid);
+        w->stall_ticks = 0;
+        Motor_StopPWM(w->motor);
+        return;
     }
 
     if (want != w->dir_state) {
@@ -125,7 +152,16 @@ void Wheel_Update(WheelCtrl_t *w, float setpoint) {
     }
 
     // ---- 6. 幅值裁剪 + 静止起步补偿 ----
-    mag = (int32_t)((out < 0.0f) ? -out : out);
+    // 只允许「朝方向意图」的功率：过冲（PID 输出反向）时只滑行，不给反向 PWM
+    {
+        const float fwd_out = (w->dir_state > 0) ? out : -out;
+        if (fwd_out <= 0.0f) {
+            Motor_SetDirection(w->motor, w->dir_state);
+            Motor_SetPWM(w->motor, 0);
+            return;
+        }
+        mag = (int32_t)fwd_out;
+    }
     if (mag > (int32_t)w->motor->pwm_period) {
         mag = (int32_t)w->motor->pwm_period;
     }
@@ -142,8 +178,31 @@ void Wheel_Update(WheelCtrl_t *w, float setpoint) {
             mag = MOTOR_MIN_PWM;
         }
     }
+    // PWM 硬上限：无论 PID 想要多少都不超过 MOTOR_PWM_MAX（削电流峰值）
+    if (mag > MOTOR_PWM_MAX) {
+        mag = MOTOR_PWM_MAX;
+    }
     if (mag < 5) {
         mag = 0;
+    }
+
+    // ---- 7. 堵转自恢复：满占空仍不转 -> 反向点一下再重试 ----
+    {
+        const float spd_abs = (w->speed  < 0.0f) ? -w->speed  : w->speed;
+        const float sp_abs  = (setpoint  < 0.0f) ? -setpoint  : setpoint;
+        if (sp_abs >= MOTOR_SPEED_EPS &&
+            spd_abs <  MOTOR_SPEED_EPS &&
+            mag >= (int32_t)(MOTOR_PWM_MAX - 50)) {
+            if (++w->stall_ticks >= (uint16_t)MOTOR_STALL_TICKS) {
+                w->stall_ticks = 0;
+                PID_Reset(w->pid);
+                w->kick_ticks = (uint16_t)MOTOR_KICK_TICKS;
+                Motor_StopPWM(w->motor);
+                return;
+            }
+        } else {
+            w->stall_ticks = 0;
+        }
     }
 
     // 先写方向再给 PWM，避免方向脚与占空比瞬间不一致
