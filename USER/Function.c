@@ -332,9 +332,18 @@ static void Comm_Task(void)
     comm_up.flags       = Chassis_GetFlags();
     comm_up.speed_left  = (int32_t)WHEEL_COUNTS_TO_MMPS(Wheel_GetSpeed(&wheel_left));
     comm_up.speed_right = (int32_t)WHEEL_COUNTS_TO_MMPS(Wheel_GetSpeed(&wheel_right));
-    comm_up.yaw         = (int16_t)(imu.yaw   * 100.0f);   // 度 -> 0.01°
-    comm_up.pitch       = (int16_t)(imu.pitch * 100.0f);
-    comm_up.roll        = (int16_t)(imu.roll  * 100.0f);
+    // FW-3：IMU 由 SensorTask 更新，这里跨任务读取要临界区快照（防 float 撕裂）
+    {
+        float yaw_s, pitch_s, roll_s;
+        taskENTER_CRITICAL();
+        yaw_s   = imu.yaw;
+        pitch_s = imu.pitch;
+        roll_s  = imu.roll;
+        taskEXIT_CRITICAL();
+        comm_up.yaw   = (int16_t)(yaw_s   * 100.0f);   // 度 -> 0.01°
+        comm_up.pitch = (int16_t)(pitch_s * 100.0f);
+        comm_up.roll  = (int16_t)(roll_s  * 100.0f);
+    }
     comm_up.us_left     = Ultrasonic_GetDistance(US_LEFT);
     comm_up.us_center   = Ultrasonic_GetDistance(US_CENTER);
     comm_up.us_right    = Ultrasonic_GetDistance(US_RIGHT);
@@ -346,25 +355,36 @@ static void Comm_Task(void)
     comm_up.rx_err_cnt  = Dbg_GetPwm(&motor_left);   /* TODO 临时诊断：左 PWM */
     comm_up.tx_drop_cnt = Dbg_GetPwm(&motor_right);  /* TODO 临时诊断：右 PWM */
     (void)st;
-    comm_up.batt_mv     = Power_GetBattMv();          // 0 = 采样未就绪
-    comm_up.batt_pct    = Power_GetBattPercent();     // 0xFF = 未知
+    comm_up.batt_mv     = Power_IsBattStale() ? 0u : Power_GetBattMv();  // FW-5：过期上报 0
+    comm_up.batt_pct    = Power_IsBattStale() ? 0xFFu : Power_GetBattPercent();  // FW-5：过期=0xFF
 
-    gps = GPS_GetData();
-    if (gps != 0 && gps->data_valid)
+    // FW-4：GPS 由 SensorTask 更新，fix 与经纬度须同一时刻快照
     {
-        comm_up.gps_fix   = gps->fix;
-        comm_up.gps_sat   = gps->sat_num;
-        comm_up.longitude = gps->longitude;
-        comm_up.latitude  = gps->latitude;
-        comm_up.altitude  = gps->altitude;
-    }
-    else
-    {
-        comm_up.gps_fix   = 0;
-        comm_up.gps_sat   = 0;
-        comm_up.longitude = 0.0f;
-        comm_up.latitude  = 0.0f;
-        comm_up.altitude  = 0.0f;
+        GPS_Data_t snap;
+        uint8_t    ok = 0u;
+        taskENTER_CRITICAL();
+        gps = GPS_GetData();
+        if (gps != 0 && gps->data_valid) {
+            snap = *gps;
+            ok = 1u;
+        }
+        taskEXIT_CRITICAL();
+        if (ok)
+        {
+            comm_up.gps_fix   = snap.fix;
+            comm_up.gps_sat   = snap.sat_num;
+            comm_up.longitude = snap.longitude;
+            comm_up.latitude  = snap.latitude;
+            comm_up.altitude  = snap.altitude;
+        }
+        else
+        {
+            comm_up.gps_fix   = 0;
+            comm_up.gps_sat   = 0;
+            comm_up.longitude = 0.0f;
+            comm_up.latitude  = 0.0f;
+            comm_up.altitude  = 0.0f;
+        }
     }
 
     Comm_SendUp(&comm_up);      // 非阻塞：整帧原子入环形缓冲，TX 中断发出

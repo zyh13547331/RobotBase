@@ -53,6 +53,7 @@
 // ===== 接口 =====
 void     Power_Init(void);                 // 须在 Timer_FreeJtagPins() 之后调用
 void     Power_Update(void);               // 主循环调用，内部 100ms 节流
+uint8_t  Power_IsBattStale(void);          // FW-5：连续 3 拍采样失败 = 1
 uint16_t Power_GetBattMv(void);            // 电池电压 mV，0 = 采样失败/未就绪
 uint8_t  Power_GetBattPercent(void);       // 0~100，BATT_PCT_UNKNOWN = 未知
 uint8_t  Power_IsBattLow(void);            // 1 = 低于 BATT_LOW_MV
