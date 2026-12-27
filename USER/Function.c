@@ -220,20 +220,6 @@ void Init(void)
  *         只有底盘处于 RUN 状态才会走 PID；其余任何状态都绕过 PID
  *         直接执行经验证的安全停车，绝不用“把目标写成 0”来代替停车。
  */
-/* TODO 2026-12-27 临时诊断：读回当前 PWM 占空比（CCR），借上行帧
-   的 rx_err_cnt / tx_drop_cnt 字段上报，验证落地抖动时 PWM 是否瞬时归 0 */
-static uint16_t Dbg_GetPwm(Motor_HandleTypeDef *m)
-{
-    if (m == 0 || m->pwm_tim == 0) return 0;
-    switch (m->pwm_channel) {
-        case TIM_Channel_1: return (uint16_t)m->pwm_tim->CCR1;
-        case TIM_Channel_2: return (uint16_t)m->pwm_tim->CCR2;
-        case TIM_Channel_3: return (uint16_t)m->pwm_tim->CCR3;
-        case TIM_Channel_4: return (uint16_t)m->pwm_tim->CCR4;
-        default: return 0;
-    }
-}
-
 void Motor_Control_Update(void)
 {
 #if OPEN_LOOP_TEST
@@ -352,9 +338,9 @@ static void Comm_Task(void)
     comm_up.reset_reason= (uint8_t)FaultLog_GetResetReason();
     comm_up.imu_age     = ((now - BNO085_GetLastTick()) > 254u)
                         ? 0xFFu : (uint8_t)(now - BNO085_GetLastTick());
-    comm_up.rx_err_cnt  = Dbg_GetPwm(&motor_left);   /* TODO 临时诊断：左 PWM */
-    comm_up.tx_drop_cnt = Dbg_GetPwm(&motor_right);  /* TODO 临时诊断：右 PWM */
-    (void)st;
+    comm_up.rx_err_cnt  = (uint16_t)(st.rx_crc_err + st.rx_len_err + st.rx_type_err +
+                                     st.rx_tail_err + st.rx_timeout + st.rx_overrun);
+    comm_up.tx_drop_cnt = (uint16_t)st.tx_frame_drop;
     comm_up.batt_mv     = Power_IsBattStale() ? 0u : Power_GetBattMv();  // FW-5：过期上报 0
     comm_up.batt_pct    = Power_IsBattStale() ? 0xFFu : Power_GetBattPercent();  // FW-5：过期=0xFF
 
