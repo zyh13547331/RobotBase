@@ -15,12 +15,12 @@
 // 4) 无论状态如何，每拍都刷新编码器快照，避免恢复瞬间产生突变的速度增量
 // ============================================================
 
-#define MOTOR_MIN_PWM              250      // 静止起步的最小 PWM（实测，克服静摩擦）
+#define MOTOR_MIN_PWM              400      // 静止起步的最小 PWM（实测，克服静摩擦）
 // PWM 硬上限：削电流峰值，防止 12V 轨被拉低到 MCU POR（2026-12-27 落地实测）
-#define MOTOR_PWM_MAX              1000   /* TODO 实验：取消 800 硬限，看左轮堵转是否因扭矩不足 */
+#define MOTOR_PWM_MAX              1000   /* 100% 占空（无额外限幅）；21kHz + PSC=7 下已无 POR */
 #define MOTOR_DIR_HYST             40       // 换向滞回/死区
 #define MOTOR_SPEED_EPS            20.0f    // 判定"静止"的速度阈值 (counts/s)
-#define MOTOR_STALL_TICKS          150     // 有目标且不转连续 1.5s -> 判堵转（不看 PWM 大小）
+#define MOTOR_STALL_TICKS          400     // 有目标且不转连续 4s -> 判堵转（给积分足够时间爬到满 PWM）
 #define MOTOR_KICK_TICKS           14      // 反向点动总拍数（含前后空档）
 #define MOTOR_KICK_PWM_TICKS       10      // 其中给反向 PWM 的拍数
 #define MOTOR_KICK_PWM             400     // 反向点动占空
