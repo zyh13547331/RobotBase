@@ -217,10 +217,17 @@ void Chassis_Update(void) {
             s_obstacle = 1u;
         }
     } else {
-        if (s_us_clear_cnt < 0xFFFFu) s_us_clear_cnt++;
         s_us_stop_cnt = 0;
-        if (s_us_clear_cnt >= (uint16_t)CHASSIS_US_CLEAR_DEBOUNCE_TICKS) {
-            s_obstacle = 0u;
+        // 幅值迟滞带 (STOP, STOP+HYST]：读数不够远，视为"未确认清障"——
+        // 清障计数清零并保持当前状态，避免卡在阈值上时 RUN/OBSTACLE 抖动。
+        // 三路全无回波（us_valid==0）视为开阔地，允许清障。
+        if (us_valid && us_min <= (uint16_t)(CHASSIS_US_STOP_CM + CHASSIS_US_HYST_CM)) {
+            s_us_clear_cnt = 0;
+        } else {
+            if (s_us_clear_cnt < 0xFFFFu) s_us_clear_cnt++;
+            if (s_us_clear_cnt >= (uint16_t)CHASSIS_US_CLEAR_DEBOUNCE_TICKS) {
+                s_obstacle = 0u;
+            }
         }
     }
 #endif

@@ -86,6 +86,10 @@ typedef enum {
 #define CHASSIS_US_SLOW_CM          30u     // 低于此距离线性限速（到 STOP 处降为 0）
 #define CHASSIS_US_STOP_DEBOUNCE_TICKS   2u     // 连续 N 拍才判定障碍（防单次抖动）
 #define CHASSIS_US_CLEAR_DEBOUNCE_TICKS  8u     // 连续 N 拍清晰才解除
+// 清障幅值迟滞：已判 OBSTACLE 后，需 us_min > STOP + HYST 才允许清障。
+// 否则 readings 正好卡在 10cm 上下时 state 会在 RUN/OBSTACLE 间来回抖
+// （2026-12-30 整机栈实跑复现）。置障碍仍用 us_min <= STOP，不受影响。
+#define CHASSIS_US_HYST_CM          5u
 // 超声"采样停滞"：开阔场地下无回波属正常，只有轮次计数完全不推进
 // （驱动/定时器停止）才判为采样停滞
 #define CHASSIS_US_STALE_MS         1500u
