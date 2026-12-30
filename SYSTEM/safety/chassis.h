@@ -89,7 +89,8 @@ typedef enum {
 #define CHASSIS_US_STALE_MS         1500u
 #define CHASSIS_US_STALE_TICKS      (CHASSIS_US_STALE_MS / CTRL_TICK_MS)
 // 0 = 只置 CHASSIS_FLAG_US_STALE 上报，不锁死运动（2026-10 起）
-#define CHASSIS_US_REQUIRE          0
+// 1 = 采样停滞 1.5s -> CHASSIS_SENSOR_FAULT（R7 联锁，2026-12-30 启用）
+#define CHASSIS_US_REQUIRE          1
 
 // ---- 超声"全体无回波"（与采样停滞是两个独立判据）----
 // 轮次正常推进但三路均无有效距离：Echo 断线、探头损坏、被遮挡。
@@ -97,13 +98,16 @@ typedef enum {
 // 阈值取 3s（HC-SR04 量程 4m，开阔地长时间三路无回波物理上可能），
 // 任一路恢复有效距离即清零。
 // 0 = 只置 CHASSIS_FLAG_US_STALE 上报，不锁死运动（2026-10 起）
-#define CHASSIS_US_BLIND_REQUIRE    0
+// 1 = 三路无回波 3s -> CHASSIS_SENSOR_FAULT（R7 联锁，2026-12-30 启用；
+//     注意：开阔地 >4m 连续 3s 无回波也会锁死，场地要留意）
+#define CHASSIS_US_BLIND_REQUIRE    1
 #define CHASSIS_US_BLIND_MS         3000u
 #define CHASSIS_US_BLIND_TICKS      (CHASSIS_US_BLIND_MS / CTRL_TICK_MS)
 
 // ---- IMU ----
-// 速度闭环不依赖姿态，姿态仅上报；默认不因 IMU 过期禁止运动，仅在 flags 中标注
-#define CHASSIS_IMU_REQUIRE         0
+// 速度闭环不依赖姿态，姿态仅上报。0 = 仅 flags 标注不禁止运动；
+// 1 = IMU 1s 无数据 -> CHASSIS_SENSOR_FAULT（R7 联锁，2026-12-30 启用）
+#define CHASSIS_IMU_REQUIRE         1
 #define CHASSIS_IMU_STALE_MS        1000u
 #define CHASSIS_IMU_STALE_TICKS     (CHASSIS_IMU_STALE_MS / CTRL_TICK_MS)
 
