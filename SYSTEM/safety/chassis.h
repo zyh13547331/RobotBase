@@ -79,7 +79,9 @@ typedef enum {
 
 // ---- 超声波避障 ----
 // 0 = 超声波只上报距离，不参与任何强制减速/停车（近障碍也不再 OBSTACLE）
-#define CHASSIS_US_LIMIT_ENABLE     0
+// 1 = 近障碍减速/停车：us_min < SLOW(30cm) 线性限速、<= STOP(10cm) 强制停车
+//     （state 进 OBSTACLE）。（R7 之后的补充，2026-12-30 启用）
+#define CHASSIS_US_LIMIT_ENABLE     1
 #define CHASSIS_US_STOP_CM          10u     // 低于此距离强制停车
 #define CHASSIS_US_SLOW_CM          30u     // 低于此距离线性限速（到 STOP 处降为 0）
 #define CHASSIS_US_STOP_DEBOUNCE_TICKS   2u     // 连续 N 拍才判定障碍（防单次抖动）
